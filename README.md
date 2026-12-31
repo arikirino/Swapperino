@@ -28,3 +28,6 @@ Click **+**, save, then open `/xlplugins` and install **Swapperino**.
 - `/swap emote`: Open the Emotes & Anims tab.
 - `/swap history`: Open History.
 - `/swap redraw`: Redraw your character.
+
+## Credits
+Special thanks to **Chocomisu**, creator of [Idle Pocket](https://github.com/Nainaiowo/IdlePocket), for graciously granting permission to borrow and adapt animation features for Swapperino (structured `.pap`/TMLB renaming, default standing idle hit-reaction handling, skip-intro timelines, in-game Play previews, and sync-plugin refresh nudging).
