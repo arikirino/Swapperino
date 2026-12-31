@@ -3,7 +3,7 @@
     "Author": "ari",
     "Name": "Swapperino",
     "InternalName": "Swapperino",
-    "AssemblyVersion": "0.1.3.0",
+    "AssemblyVersion": "0.2.0.0",
     "Description": "Swap all the gear, accessories, weapons, or emotes in a Penumbra mod in one go. Lists every item the mod changes in one table, lets you fill slots from what you're wearing, and saves a copy so your original mod stays untouched.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/arikirino/Swapperino",
@@ -27,10 +27,10 @@
     "AcceptsFeedback": true,
     "IsHide": false,
     "IsTestingExclusive": false,
-    "LastUpdate": 1798739356,
+    "LastUpdate": 1798740573,
     "DownloadCount": 0,
-    "DownloadLinkInstall": "https://github.com/arikirino/Swapperino/releases/download/v0.1.3/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/arikirino/Swapperino/releases/download/v0.1.3/latest.zip",
-    "DownloadLinkTesting": "https://github.com/arikirino/Swapperino/releases/download/v0.1.3/latest.zip"
+    "DownloadLinkInstall": "https://github.com/arikirino/Swapperino/releases/download/v0.2.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/arikirino/Swapperino/releases/download/v0.2.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/arikirino/Swapperino/releases/download/v0.2.0/latest.zip"
   }
 ]
