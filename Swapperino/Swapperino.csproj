@@ -1,0 +1,17 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Authors>ari</Authors>
+    <Version>0.1.0</Version>
+    <Description>Batch gear, item, and emote animation swapper for Penumbra mods.</Description>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PluginName>Swapperino</PluginName>
+  </PropertyGroup>
+
+  <Target Name="CopyToRoot" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath);$(TargetDir)$(AssemblyName).json;$(TargetDir)$(AssemblyName).deps.json" DestinationFolder="$(ProjectDir).." SkipUnchangedFiles="true" Condition="Exists('$(TargetDir)$(AssemblyName).json')" />
+  </Target>
+</Project>

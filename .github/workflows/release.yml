@@ -1,0 +1,125 @@
+name: Release & Update Dalamud Repo
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download Dalamud SDK
+        shell: pwsh
+        run: |
+          $dalamudDir = Join-Path $env:RUNNER_TEMP "dalamud"
+          New-Item -ItemType Directory -Force -Path $dalamudDir | Out-Null
+          try {
+            $info = Invoke-RestMethod -Uri "https://kamori.goats.dev/Dalamud/Release/VersionInfo?track=release"
+            $url = $info.downloadUrl
+          } catch {
+            $url = "https://goatcorp.github.io/dalamud-distrib/latest.zip"
+          }
+          if ([string]::IsNullOrWhiteSpace($url)) {
+            $url = "https://goatcorp.github.io/dalamud-distrib/latest.zip"
+          }
+          Write-Host "Downloading Dalamud from $url"
+          $zip = Join-Path $env:RUNNER_TEMP "dalamud.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dalamudDir -Force
+          Remove-Item $zip -Force
+          "DALAMUD_HOME=$dalamudDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build Release
+        run: dotnet build Swapperino/Swapperino.csproj -c Release
+
+      - name: Read Version
+        id: meta
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Raw "Swapperino/bin/Release/Swapperino/Swapperino.json" | ConvertFrom-Json
+          $ver = $manifest.AssemblyVersion -replace '\.0$', ''
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$ver" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$($manifest.AssemblyVersion)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          if (-not [string]::IsNullOrWhiteSpace($manifest.Changelog)) {
+            Set-Content -Path "release-notes.md" -Value $manifest.Changelog -Encoding utf8NoBOM
+          } else {
+            Set-Content -Path "release-notes.md" -Value "" -Encoding utf8NoBOM
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Swapperino ${{ steps.meta.outputs.tag }}
+          body_path: release-notes.md
+          generate_release_notes: true
+          files: |
+            Swapperino/bin/Release/Swapperino/latest.zip
+            Swapperino/bin/Release/Swapperino/Swapperino.json
+
+      - name: Update repo.json
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Raw "Swapperino/bin/Release/Swapperino/Swapperino.json" | ConvertFrom-Json
+          $repoSlug = $env:GITHUB_REPOSITORY
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $downloadUrl = "https://github.com/$repoSlug/releases/download/$tag/latest.zip"
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+
+          $entry = [ordered]@{
+            Author              = $manifest.Author
+            Name                = $manifest.Name
+            InternalName        = $manifest.InternalName
+            AssemblyVersion     = $manifest.AssemblyVersion
+            Description         = $manifest.Description
+            ApplicableVersion   = $manifest.ApplicableVersion
+            RepoUrl             = "https://github.com/$repoSlug"
+            Tags                = $manifest.Tags
+            DalamudApiLevel     = $manifest.DalamudApiLevel
+            LoadRequiredState   = $manifest.LoadRequiredState
+            LoadSync            = $manifest.LoadSync
+            CanUnloadAsync      = $manifest.CanUnloadAsync
+            LoadPriority        = $manifest.LoadPriority
+            IconUrl             = $manifest.IconUrl
+            Punchline           = $manifest.Punchline
+            Changelog           = $manifest.Changelog
+            AcceptsFeedback     = $manifest.AcceptsFeedback
+            IsHide              = $false
+            IsTestingExclusive  = $false
+            LastUpdate          = $now
+            DownloadCount       = 0
+            DownloadLinkInstall = $downloadUrl
+            DownloadLinkUpdate  = $downloadUrl
+            DownloadLinkTesting = $downloadUrl
+          }
+
+          $json = ConvertTo-Json -InputObject @($entry) -Depth 5
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout main
+          Set-Content -Path "repo.json" -Value $json -Encoding utf8NoBOM
+          git add repo.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "repo.json unchanged."
+          } else {
+            git commit -m "Update repo.json for ${{ steps.meta.outputs.tag }}"
+            git push origin main
+          }

@@ -1,0 +1,20 @@
+{
+  "Author": "ari",
+  "Name": "Swapperino",
+  "InternalName": "Swapperino",
+  "Punchline": "Easy batch gear and emote animation swaps for Penumbra mods.",
+  "Description": "Retarget an entire Penumbra mod's gear items, accessories, weapons, or emote animations in one click. Shows every changed item in one table, lets you pick targets by name or your equipped gear, and saves a clean copy without touching your original mod.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/arikirino/Swapperino",
+  "Tags": [
+    "penumbra",
+    "mod",
+    "swap",
+    "gear",
+    "emote",
+    "animation",
+    "utility"
+  ],
+  "Changelog": "v0.1.0\n- Initial release: batch gear, accessory, and weapon swaps across an entire Penumbra mod in one go.\n- Emote and animation swapper with automatic .pap header patching and looping filter.\n- Safe copy-to-new-mod default plus in-place editing with automatic backup and one-click revert.",
+  "IconUrl": null
+}

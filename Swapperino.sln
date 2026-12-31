@@ -1,0 +1,18 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.12.35527.113
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-4E8A-9F2D-1C6B8A4E3D2F}") = "Swapperino", "Swapperino\Swapperino.csproj", "{7F2B4E8A-9C1D-4A3E-B5F6-2D8E1A4C9B70}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7F2B4E8A-9C1D-4A3E-B5F6-2D8E1A4C9B70}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7F2B4E8A-9C1D-4A3E-B5F6-2D8E1A4C9B70}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7F2B4E8A-9C1D-4A3E-B5F6-2D8E1A4C9B70}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7F2B4E8A-9C1D-4A3E-B5F6-2D8E1A4C9B70}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,36 @@
+[
+  {
+    "Author": "ari",
+    "Name": "Swapperino",
+    "InternalName": "Swapperino",
+    "AssemblyVersion": "0.1.0.0",
+    "Description": "Retarget an entire Penumbra mod's gear items, accessories, weapons, or emote animations in one click. Shows every changed item in one table, lets you pick targets by name or your equipped gear, and saves a clean copy without touching your original mod.",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/arikirino/Swapperino",
+    "Tags": [
+      "penumbra",
+      "mod",
+      "swap",
+      "gear",
+      "emote",
+      "animation",
+      "utility"
+    ],
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "IconUrl": null,
+    "Punchline": "Easy batch gear and emote animation swaps for Penumbra mods.",
+    "Changelog": "v0.1.0\n- Initial release: batch gear, accessory, and weapon swaps across an entire Penumbra mod in one go.\n- Emote and animation swapper with automatic .pap header patching and looping filter.\n- Safe copy-to-new-mod default plus in-place editing with automatic backup and one-click revert.",
+    "AcceptsFeedback": true,
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "LastUpdate": 1798712160,
+    "DownloadCount": 0,
+    "DownloadLinkInstall": "https://github.com/arikirino/Swapperino/releases/download/v0.1.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/arikirino/Swapperino/releases/download/v0.1.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/arikirino/Swapperino/releases/download/v0.1.0/latest.zip"
+  }
+]

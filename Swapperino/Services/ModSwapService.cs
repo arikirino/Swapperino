@@ -1,0 +1,766 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Dalamud.Plugin.Services;
+using Swapperino.Models;
+
+namespace Swapperino.Services;
+
+public sealed partial class ModSwapService
+{
+    private static readonly JsonSerializerOptions WriteOpts = new() { WriteIndented = true };
+
+    private readonly PenumbraIpcService penumbra;
+    private readonly IPluginLog log;
+    private readonly string backupsRoot;
+
+    [GeneratedRegex(@"^chara/(equipment|accessory)/([ea])(\d{4})/", RegexOptions.IgnoreCase)]
+    private static partial Regex EquipOrAccPrefixRegex();
+
+    [GeneratedRegex(@"^chara/weapon/w(\d{4})/obj/body/b(\d{4})/", RegexOptions.IgnoreCase)]
+    private static partial Regex WeaponPathPrefixRegex();
+
+    [GeneratedRegex(@"_(met|top|glv|dwn|sho|ear|nek|wrs|rir|ril)(?=[_.]|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex SlotTokenRegex();
+
+    [GeneratedRegex(@"/v(\d{4})/", RegexOptions.IgnoreCase)]
+    private static partial Regex MatVariantRegex();
+
+    [GeneratedRegex(@"^(chara/human/c\d{4}/animation/a\d{4}/)(.+)\.pap$", RegexOptions.IgnoreCase)]
+    private static partial Regex HumanPapRewriteRegex();
+
+    [GeneratedRegex(@"^(chara/action/)(.+)\.tmb$", RegexOptions.IgnoreCase)]
+    private static partial Regex ActionTmbRewriteRegex();
+
+    public ModSwapService(PenumbraIpcService penumbra, IPluginLog log, string configDir)
+    {
+        this.penumbra = penumbra;
+        this.log = log;
+        backupsRoot = Path.Combine(configDir, "backups");
+    }
+
+    public SwapOperationResult ApplyGearSwaps(
+        ModScanResult scan,
+        IReadOnlyList<DetectedGearItem> swapsToApply,
+        bool createCopy,
+        string? copyDisplayName,
+        bool autoRedraw)
+    {
+        var activeSwaps = swapsToApply.Where(s => s.TargetItem != null).ToList();
+        if (activeSwaps.Count == 0)
+            return new SwapOperationResult { Success = false, Message = "Pick at least one target item first." };
+
+        try
+        {
+            var (targetDirName, targetFullPath, backupDir, prepError) = PrepareTargetMod(
+                scan, createCopy, copyDisplayName, "Swapped");
+            if (prepError != null)
+                return new SwapOperationResult { Success = false, Message = prepError };
+
+            var warnings = new List<string>();
+            var pathsRewritten = 0;
+            var manipsUpdated = 0;
+            var binaryPatched = 0;
+
+            var jsonFiles = GetEditableJsonFiles(targetFullPath);
+            var localFilesToPatch = new Dictionary<string, List<(string OldToken, string NewToken)>>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var jsonPath in jsonFiles)
+            {
+                var rootNode = JsonNode.Parse(File.ReadAllText(jsonPath)) as JsonObject;
+                if (rootNode == null) continue;
+
+                var fileModified = false;
+                var containers = ExtractContainersFromJson(jsonPath, rootNode);
+
+                foreach (var container in containers)
+                {
+                    // Rewrite Files
+                    if (container["Files"] is JsonObject filesObj)
+                    {
+                        var updated = new List<(string OldKey, string NewKey, string LocalRel, List<(string, string)> Tokens)>();
+                        foreach (var kvp in filesObj)
+                        {
+                            var oldKey = kvp.Key;
+                            var localRel = kvp.Value?.GetValue<string>() ?? string.Empty;
+                            if (TryRewriteGearPath(oldKey, activeSwaps, out var newKey, out var tokens))
+                            {
+                                updated.Add((oldKey, newKey, localRel, tokens));
+                            }
+                        }
+
+                        if (updated.Count > 0)
+                        {
+                            foreach (var item in updated)
+                                filesObj.Remove(item.OldKey);
+                            foreach (var item in updated)
+                            {
+                                filesObj[item.NewKey] = item.LocalRel;
+                                pathsRewritten++;
+                                fileModified = true;
+
+                                if (!string.IsNullOrWhiteSpace(item.LocalRel) && item.Tokens.Count > 0)
+                                {
+                                    var ext = Path.GetExtension(item.LocalRel);
+                                    if (ext.Equals(".mdl", StringComparison.OrdinalIgnoreCase)
+                                        || ext.Equals(".mtrl", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var diskPath = Path.Combine(targetFullPath, item.LocalRel);
+                                        if (!localFilesToPatch.TryGetValue(diskPath, out var tokenList))
+                                        {
+                                            tokenList = [];
+                                            localFilesToPatch[diskPath] = tokenList;
+                                        }
+                                        tokenList.AddRange(item.Tokens);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Rewrite FileSwaps
+                    if (container["FileSwaps"] is JsonObject swapsObj)
+                    {
+                        var updated = new List<(string OldKey, string NewKey, string NewVal)>();
+                        foreach (var kvp in swapsObj)
+                        {
+                            var oldKey = kvp.Key;
+                            var oldVal = kvp.Value?.GetValue<string>() ?? string.Empty;
+                            var keyChanged = TryRewriteGearPath(oldKey, activeSwaps, out var newKey, out _);
+                            var valChanged = TryRewriteGearPath(oldVal, activeSwaps, out var newVal, out _);
+                            if (keyChanged || valChanged)
+                                updated.Add((oldKey, keyChanged ? newKey : oldKey, valChanged ? newVal : oldVal));
+                        }
+
+                        if (updated.Count > 0)
+                        {
+                            foreach (var item in updated)
+                                swapsObj.Remove(item.OldKey);
+                            foreach (var item in updated)
+                            {
+                                swapsObj[item.NewKey] = item.NewVal;
+                                pathsRewritten++;
+                                fileModified = true;
+                            }
+                        }
+                    }
+
+                    // Rewrite Manipulations
+                    if (container["Manipulations"] is JsonArray manips)
+                    {
+                        foreach (var mNode in manips)
+                        {
+                            if (mNode is JsonObject mObj && TryRewriteManipulation(mObj, activeSwaps))
+                            {
+                                manipsUpdated++;
+                                fileModified = true;
+                            }
+                        }
+                    }
+                }
+
+                if (fileModified)
+                    File.WriteAllText(jsonPath, rootNode.ToJsonString(WriteOpts));
+            }
+
+            // Patch .mdl / .mtrl files with same-length ASCII tokens so internal material/texture refs resolve cleanly
+            foreach (var (diskPath, tokens) in localFilesToPatch)
+            {
+                if (!createCopy && backupDir != null)
+                    BackupSingleFile(targetFullPath, diskPath, backupDir);
+
+                var deduped = tokens.Distinct().ToList();
+                if (PapFileHelper.PatchSameLengthAsciiTokens(diskPath, deduped))
+                    binaryPatched++;
+            }
+
+            // Notify Penumbra
+            FinalizeWithPenumbra(createCopy, targetDirName, copyDisplayName ?? scan.ModDisplayName, autoRedraw, warnings);
+
+            var result = new SwapOperationResult
+            {
+                Success = true,
+                Message = createCopy
+                    ? $"Created '{targetDirName}' with {activeSwaps.Count} swapped item(s)."
+                    : $"Updated '{scan.ModDisplayName}' with {activeSwaps.Count} swapped item(s).",
+                TargetModDir = targetDirName,
+                BackupDir = backupDir,
+                PathsRewritten = pathsRewritten,
+                ManipulationsUpdated = manipsUpdated,
+                BinaryFilesPatched = binaryPatched,
+            };
+            result.Warnings.AddRange(warnings);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "Gear swap failed for {Mod}", scan.ModDisplayName);
+            return new SwapOperationResult { Success = false, Message = $"Swap failed: {ex.Message}" };
+        }
+    }
+
+    public SwapOperationResult ApplyAnimSwaps(
+        ModScanResult scan,
+        IReadOnlyList<DetectedAnimGroup> swapsToApply,
+        bool createCopy,
+        string? copyDisplayName,
+        bool autoRedraw)
+    {
+        var activeSwaps = swapsToApply.Where(s => s.TargetEmote != null).ToList();
+        if (activeSwaps.Count == 0)
+            return new SwapOperationResult { Success = false, Message = "Pick at least one target emote first." };
+
+        try
+        {
+            var (targetDirName, targetFullPath, backupDir, prepError) = PrepareTargetMod(
+                scan, createCopy, copyDisplayName, "Emote Swap");
+            if (prepError != null)
+                return new SwapOperationResult { Success = false, Message = prepError };
+
+            var warnings = new List<string>();
+            var pathsRewritten = 0;
+            var binaryPatched = 0;
+
+            var jsonFiles = GetEditableJsonFiles(targetFullPath);
+            var papsToPatch = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var jsonPath in jsonFiles)
+            {
+                var rootNode = JsonNode.Parse(File.ReadAllText(jsonPath)) as JsonObject;
+                if (rootNode == null) continue;
+
+                var fileModified = false;
+                var containers = ExtractContainersFromJson(jsonPath, rootNode);
+
+                foreach (var container in containers)
+                {
+                    if (container["Files"] is JsonObject filesObj)
+                    {
+                        var updated = new List<(string OldKey, string NewKey, string LocalRel, List<string>? TargetLeafNames)>();
+
+                        foreach (var kvp in filesObj)
+                        {
+                            var oldKey = kvp.Key;
+                            var localRel = kvp.Value?.GetValue<string>() ?? string.Empty;
+
+                            if (TryRewriteAnimPath(oldKey, activeSwaps, out var newKey, out var targetLeaves))
+                            {
+                                updated.Add((oldKey, newKey, localRel, targetLeaves));
+                            }
+                        }
+
+                        if (updated.Count > 0)
+                        {
+                            foreach (var item in updated)
+                                filesObj.Remove(item.OldKey);
+                            foreach (var item in updated)
+                            {
+                                filesObj[item.NewKey] = item.LocalRel;
+                                pathsRewritten++;
+                                fileModified = true;
+
+                                if (item.TargetLeafNames != null && !string.IsNullOrWhiteSpace(item.LocalRel))
+                                {
+                                    var diskPath = Path.Combine(targetFullPath, item.LocalRel);
+                                    papsToPatch[diskPath] = item.TargetLeafNames;
+                                }
+                            }
+                        }
+                    }
+
+                    if (container["FileSwaps"] is JsonObject swapsObj)
+                    {
+                        var updated = new List<(string OldKey, string NewKey, string NewVal)>();
+                        foreach (var kvp in swapsObj)
+                        {
+                            var oldKey = kvp.Key;
+                            var oldVal = kvp.Value?.GetValue<string>() ?? string.Empty;
+                            var keyChanged = TryRewriteAnimPath(oldKey, activeSwaps, out var newKey, out _);
+                            var valChanged = TryRewriteAnimPath(oldVal, activeSwaps, out var newVal, out _);
+                            if (keyChanged || valChanged)
+                                updated.Add((oldKey, keyChanged ? newKey : oldKey, valChanged ? newVal : oldVal));
+                        }
+
+                        if (updated.Count > 0)
+                        {
+                            foreach (var item in updated)
+                                swapsObj.Remove(item.OldKey);
+                            foreach (var item in updated)
+                            {
+                                swapsObj[item.NewKey] = item.NewVal;
+                                pathsRewritten++;
+                                fileModified = true;
+                            }
+                        }
+                    }
+                }
+
+                if (fileModified)
+                    File.WriteAllText(jsonPath, rootNode.ToJsonString(WriteOpts));
+            }
+
+            // Patch internal 32-byte animation names inside each .pap file
+            foreach (var (diskPath, targetLeaves) in papsToPatch)
+            {
+                if (!createCopy && backupDir != null)
+                    BackupSingleFile(targetFullPath, diskPath, backupDir);
+
+                if (PapFileHelper.PatchAnimationNames(diskPath, targetLeaves, out var warn))
+                    binaryPatched++;
+                if (!string.IsNullOrEmpty(warn))
+                    warnings.Add(warn);
+            }
+
+            FinalizeWithPenumbra(createCopy, targetDirName, copyDisplayName ?? scan.ModDisplayName, autoRedraw, warnings);
+
+            var result = new SwapOperationResult
+            {
+                Success = true,
+                Message = createCopy
+                    ? $"Created '{targetDirName}' with {activeSwaps.Count} swapped emote(s)."
+                    : $"Updated '{scan.ModDisplayName}' with {activeSwaps.Count} swapped emote(s).",
+                TargetModDir = targetDirName,
+                BackupDir = backupDir,
+                PathsRewritten = pathsRewritten,
+                BinaryFilesPatched = binaryPatched,
+            };
+            result.Warnings.AddRange(warnings);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "Animation swap failed for {Mod}", scan.ModDisplayName);
+            return new SwapOperationResult { Success = false, Message = $"Swap failed: {ex.Message}" };
+        }
+    }
+
+    public bool TryRevertBackup(SwapHistoryEntry entry, out string message)
+    {
+        if (string.IsNullOrWhiteSpace(entry.BackupDir) || !Directory.Exists(entry.BackupDir))
+        {
+            message = "Backup files aren't available for this swap.";
+            return false;
+        }
+
+        var modPath = Path.Combine(penumbra.ModDirectory, entry.TargetModDir);
+        if (!Directory.Exists(modPath))
+        {
+            message = $"Mod folder '{entry.TargetModDir}' no longer exists.";
+            return false;
+        }
+
+        try
+        {
+            foreach (var file in Directory.GetFiles(entry.BackupDir, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(entry.BackupDir, file);
+                var dest = Path.Combine(modPath, rel);
+                var destDir = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(destDir))
+                    Directory.CreateDirectory(destDir);
+                File.Copy(file, dest, overwrite: true);
+            }
+
+            penumbra.TryReloadMod(entry.TargetModDir, entry.TargetModDir, out _);
+            penumbra.RedrawSelf();
+            message = $"Restored '{entry.TargetModDir}' from backup.";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "Failed to restore backup for {Mod}", entry.TargetModDir);
+            message = $"Couldn't restore backup: {ex.Message}";
+            return false;
+        }
+    }
+
+    private (string TargetDirName, string TargetFullPath, string? BackupDir, string? Error) PrepareTargetMod(
+        ModScanResult scan,
+        bool createCopy,
+        string? copyDisplayName,
+        string defaultSuffix)
+    {
+        if (createCopy)
+        {
+            var desiredName = string.IsNullOrWhiteSpace(copyDisplayName)
+                ? $"{scan.ModDisplayName} ({defaultSuffix})"
+                : copyDisplayName.Trim();
+
+            var safeDirName = SanitizeFolderName(desiredName);
+            var targetFullPath = Path.Combine(penumbra.ModDirectory, safeDirName);
+
+            // Avoid overwriting an existing folder by appending a counter
+            var suffix = 2;
+            while (Directory.Exists(targetFullPath))
+            {
+                safeDirName = SanitizeFolderName($"{desiredName} ({suffix++})");
+                targetFullPath = Path.Combine(penumbra.ModDirectory, safeDirName);
+            }
+
+            CopyDirectory(scan.ModFullPath, targetFullPath);
+
+            // Give the copy a fresh Name and Identifier in meta.json
+            var metaPath = Path.Combine(targetFullPath, "meta.json");
+            if (File.Exists(metaPath) && JsonNode.Parse(File.ReadAllText(metaPath)) is JsonObject metaObj)
+            {
+                metaObj["Name"] = desiredName;
+                if (metaObj.ContainsKey("Identifier"))
+                    metaObj["Identifier"] = Guid.NewGuid().ToString();
+                File.WriteAllText(metaPath, metaObj.ToJsonString(WriteOpts));
+            }
+
+            return (safeDirName, targetFullPath, null, null);
+        }
+        else
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var backupDir = Path.Combine(backupsRoot, $"{SanitizeFolderName(scan.ModDirectory)}_{stamp}");
+            Directory.CreateDirectory(backupDir);
+
+            foreach (var jf in GetEditableJsonFiles(scan.ModFullPath))
+                BackupSingleFile(scan.ModFullPath, jf, backupDir);
+
+            return (scan.ModDirectory, scan.ModFullPath, backupDir, null);
+        }
+    }
+
+    private void FinalizeWithPenumbra(
+        bool createCopy,
+        string targetDirName,
+        string targetDisplayName,
+        bool autoRedraw,
+        List<string> warnings)
+    {
+        if (createCopy)
+        {
+            if (!penumbra.TryAddMod(targetDirName, out var err) && err != null)
+                warnings.Add(err);
+        }
+        else
+        {
+            if (!penumbra.TryReloadMod(targetDirName, targetDisplayName, out var err) && err != null)
+                warnings.Add(err);
+        }
+
+        if (autoRedraw)
+            penumbra.RedrawSelf();
+    }
+
+    private static bool TryRewriteGearPath(
+        string gamePath,
+        IReadOnlyList<DetectedGearItem> swaps,
+        out string rewritten,
+        out List<(string OldToken, string NewToken)> binaryTokens)
+    {
+        rewritten = gamePath;
+        binaryTokens = [];
+        var normalized = gamePath.Replace('\\', '/');
+
+        // Equipment / Accessory
+        var eqMatch = EquipOrAccPrefixRegex().Match(normalized);
+        if (eqMatch.Success && ushort.TryParse(eqMatch.Groups[3].Value, out var id))
+        {
+            var slotMatch = SlotTokenRegex().Match(normalized);
+            var pathSlot = slotMatch.Success ? EquipSlotHelpers.FromSuffix(slotMatch.Groups[1].Value) : EquipSlotKind.Unknown;
+            var match = swaps.FirstOrDefault(s =>
+                !s.Slot.IsWeapon()
+                && s.PrimaryId == id
+                && (pathSlot == EquipSlotKind.Unknown || s.Slot == pathSlot));
+
+            if (match?.TargetItem == null)
+                return false;
+
+            var target = match.TargetItem;
+            var oldPrefix = match.Slot.IsAccessory() ? "accessory" : "equipment";
+            var newPrefix = target.Slot.IsAccessory() ? "accessory" : "equipment";
+            var oldLetter = match.Slot.IsAccessory() ? "a" : "e";
+            var newLetter = target.Slot.IsAccessory() ? "a" : "e";
+
+            var oldCode = $"{oldLetter}{match.PrimaryId:D4}";
+            var newCode = $"{newLetter}{target.PrimaryId:D4}";
+
+            var result = normalized;
+            result = ReplaceCaseInsensitive(result, $"chara/{oldPrefix}/{oldCode}/", $"chara/{newPrefix}/{newCode}/");
+            result = ReplaceCaseInsensitive(result, oldCode, newCode);
+            binaryTokens.Add((oldCode, newCode));
+
+            // Cross-slot suffix replacement if slot changed
+            var oldSuf = match.Slot.ToSuffix();
+            var newSuf = target.Slot.ToSuffix();
+            if (!string.IsNullOrEmpty(oldSuf) && !string.IsNullOrEmpty(newSuf) && !oldSuf.Equals(newSuf, StringComparison.OrdinalIgnoreCase))
+            {
+                result = ReplaceCaseInsensitive(result, $"_{oldSuf}.", $"_{newSuf}.");
+                result = ReplaceCaseInsensitive(result, $"_{oldSuf}_", $"_{newSuf}_");
+                binaryTokens.Add(($"_{oldSuf}.", $"_{newSuf}."));
+                binaryTokens.Add(($"_{oldSuf}_", $"_{newSuf}_"));
+            }
+
+            // Update material variant folder /vXXXX/ -> /vYYYY/
+            var varMatch = MatVariantRegex().Match(result);
+            if (varMatch.Success)
+            {
+                var oldVarFolder = varMatch.Value;
+                var newVarFolder = $"/v{target.Variant:D4}/";
+                result = ReplaceCaseInsensitive(result, oldVarFolder, newVarFolder);
+            }
+
+            rewritten = result;
+            return !string.Equals(normalized, rewritten, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Weapon
+        var wepMatch = WeaponPathPrefixRegex().Match(normalized);
+        if (wepMatch.Success
+            && ushort.TryParse(wepMatch.Groups[1].Value, out var wId)
+            && ushort.TryParse(wepMatch.Groups[2].Value, out var bId))
+        {
+            var match = swaps.FirstOrDefault(s =>
+                s.Slot.IsWeapon()
+                && s.PrimaryId == wId
+                && s.SecondaryId == bId);
+
+            if (match?.TargetItem == null)
+                return false;
+
+            var target = match.TargetItem;
+            var oldW = $"w{match.PrimaryId:D4}";
+            var newW = $"w{target.PrimaryId:D4}";
+            var oldB = $"b{match.SecondaryId:D4}";
+            var newB = $"b{target.SecondaryId:D4}";
+
+            var result = normalized;
+            result = ReplaceCaseInsensitive(result, $"chara/weapon/{oldW}/obj/body/{oldB}/", $"chara/weapon/{newW}/obj/body/{newB}/");
+            result = ReplaceCaseInsensitive(result, $"{oldW}{oldB}", $"{newW}{newB}");
+            binaryTokens.Add((oldW, newW));
+            binaryTokens.Add((oldB, newB));
+
+            var varMatch = MatVariantRegex().Match(result);
+            if (varMatch.Success)
+                result = ReplaceCaseInsensitive(result, varMatch.Value, $"/v{target.Variant:D4}/");
+
+            rewritten = result;
+            return !string.Equals(normalized, rewritten, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static bool TryRewriteManipulation(JsonObject mObj, IReadOnlyList<DetectedGearItem> swaps)
+    {
+        var type = mObj["Type"]?.GetValue<string>();
+        if (string.IsNullOrEmpty(type)) return false;
+        var manip = mObj["Manipulation"] as JsonObject ?? mObj;
+
+        if (type.Equals("Imc", StringComparison.OrdinalIgnoreCase))
+        {
+            var objType = manip["ObjectType"]?.GetValue<string>() ?? string.Empty;
+            var primary = (ushort)(manip["PrimaryId"]?.GetValue<int>() ?? 0);
+            var secondary = (ushort)(manip["SecondaryId"]?.GetValue<int>() ?? 0);
+            var slotStr = manip["EquipSlot"]?.GetValue<string>() ?? string.Empty;
+            var slot = EquipSlotHelpers.FromPenumbraSlot(slotStr);
+
+            DetectedGearItem? match;
+            if (objType.Equals("Weapon", StringComparison.OrdinalIgnoreCase))
+                match = swaps.FirstOrDefault(s => s.Slot.IsWeapon() && s.PrimaryId == primary && s.SecondaryId == secondary);
+            else
+                match = swaps.FirstOrDefault(s => !s.Slot.IsWeapon() && s.PrimaryId == primary && s.Slot == slot);
+
+            if (match?.TargetItem == null) return false;
+
+            var target = match.TargetItem;
+            manip["PrimaryId"] = (int)target.PrimaryId;
+            if (target.Slot.IsWeapon())
+            {
+                manip["SecondaryId"] = (int)target.SecondaryId;
+                manip["ObjectType"] = "Weapon";
+            }
+            else
+            {
+                manip["ObjectType"] = target.Slot.IsAccessory() ? "Accessory" : "Equipment";
+                manip["EquipSlot"] = target.Slot.ToPenumbraSlot();
+            }
+            manip["Variant"] = (int)target.Variant;
+            if (manip["Entry"] is JsonObject entryObj && entryObj.ContainsKey("MaterialId"))
+                entryObj["MaterialId"] = (int)target.Variant;
+
+            return true;
+        }
+
+        if (type.Equals("Eqp", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("Eqdp", StringComparison.OrdinalIgnoreCase)
+            || type.Equals("Est", StringComparison.OrdinalIgnoreCase))
+        {
+            var setId = (ushort)(manip["SetId"]?.GetValue<int>() ?? 0);
+            var slotStr = manip["Slot"]?.GetValue<string>() ?? string.Empty;
+            var slot = EquipSlotHelpers.FromPenumbraSlot(slotStr);
+
+            var match = swaps.FirstOrDefault(s => !s.Slot.IsWeapon() && s.PrimaryId == setId && s.Slot == slot);
+            if (match?.TargetItem == null) return false;
+
+            manip["SetId"] = (int)match.TargetItem.PrimaryId;
+            manip["Slot"] = match.TargetItem.Slot.ToPenumbraSlot();
+            return true;
+        }
+
+        if (type.Equals("Gmp", StringComparison.OrdinalIgnoreCase))
+        {
+            var setId = (ushort)(manip["SetId"]?.GetValue<int>() ?? 0);
+            var match = swaps.FirstOrDefault(s => s.Slot == EquipSlotKind.Head && s.PrimaryId == setId);
+            if (match?.TargetItem == null) return false;
+
+            manip["SetId"] = (int)match.TargetItem.PrimaryId;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryRewriteAnimPath(
+        string gamePath,
+        IReadOnlyList<DetectedAnimGroup> swaps,
+        out string rewritten,
+        out List<string>? targetLeafNames)
+    {
+        rewritten = gamePath;
+        targetLeafNames = null;
+        var normalized = gamePath.Replace('\\', '/');
+
+        var papMatch = HumanPapRewriteRegex().Match(normalized);
+        if (papMatch.Success)
+        {
+            var prefix = papMatch.Groups[1].Value; // chara/human/cXXXX/animation/a0001/
+            var relAnim = papMatch.Groups[2].Value;
+            var cleanRel = relAnim.StartsWith("bt_common/", StringComparison.OrdinalIgnoreCase)
+                ? relAnim["bt_common/".Length..]
+                : relAnim;
+
+            var match = swaps.FirstOrDefault(s =>
+                s.PapGamePaths.Contains(normalized)
+                || s.TimelineKeys.Contains(cleanRel));
+
+            if (match?.TargetEmote == null)
+                return false;
+
+            var target = match.TargetEmote;
+            // Pick matching timeline index if both source and target have multiple timelines (e.g. intro + loop)
+            var sourceKeys = match.TimelineKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+            var idx = sourceKeys.FindIndex(k => k.Equals(cleanRel, StringComparison.OrdinalIgnoreCase));
+            var targetKey = (idx >= 0 && idx < target.TimelineKeys.Count)
+                ? target.TimelineKeys[idx]
+                : target.PrimaryTimelineKey;
+
+            rewritten = $"{prefix}bt_common/{targetKey}.pap";
+            targetLeafNames = [GameDataService.ExtractLeafName(targetKey)];
+            return true;
+        }
+
+        var tmbMatch = ActionTmbRewriteRegex().Match(normalized);
+        if (tmbMatch.Success)
+        {
+            var relTmb = tmbMatch.Groups[2].Value;
+            var match = swaps.FirstOrDefault(s =>
+                s.TmbGamePaths.Contains(normalized)
+                || s.TimelineKeys.Contains(relTmb));
+
+            if (match?.TargetEmote == null)
+                return false;
+
+            var target = match.TargetEmote;
+            rewritten = $"chara/action/{target.PrimaryTimelineKey}.tmb";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static List<string> GetEditableJsonFiles(string modFullPath)
+    {
+        var files = new List<string>();
+        var meta = Path.Combine(modFullPath, "meta.json");
+        if (File.Exists(meta)) files.Add(meta);
+        var def = Path.Combine(modFullPath, "default_mod.json");
+        if (File.Exists(def)) files.Add(def);
+        files.AddRange(Directory.GetFiles(modFullPath, "group_*.json"));
+        return files;
+    }
+
+    private static List<JsonObject> ExtractContainersFromJson(string jsonPath, JsonObject rootNode)
+    {
+        var list = new List<JsonObject>();
+        var name = Path.GetFileName(jsonPath);
+
+        if (name.Equals("meta.json", StringComparison.OrdinalIgnoreCase))
+        {
+            if (rootNode["Default"] is JsonObject defObj)
+                list.Add(defObj);
+            if (rootNode["Groups"] is JsonArray groups)
+            {
+                foreach (var g in groups)
+                {
+                    if (g is not JsonObject gObj) continue;
+                    if (gObj["Options"] is JsonArray opts)
+                        foreach (var o in opts)
+                            if (o is JsonObject oObj) list.Add(oObj);
+                    if (gObj["Containers"] is JsonArray conts)
+                        foreach (var c in conts)
+                            if (c is JsonObject cObj) list.Add(cObj);
+                }
+            }
+        }
+        else if (name.Equals("default_mod.json", StringComparison.OrdinalIgnoreCase))
+        {
+            list.Add(rootNode);
+        }
+        else
+        {
+            if (rootNode["Options"] is JsonArray opts)
+                foreach (var o in opts)
+                    if (o is JsonObject oObj) list.Add(oObj);
+            if (rootNode["Containers"] is JsonArray conts)
+                foreach (var c in conts)
+                    if (c is JsonObject cObj) list.Add(cObj);
+        }
+
+        return list;
+    }
+
+    private static void BackupSingleFile(string modRoot, string filePath, string backupDir)
+    {
+        if (!File.Exists(filePath)) return;
+        var rel = Path.GetRelativePath(modRoot, filePath);
+        var dest = Path.Combine(backupDir, rel);
+        if (File.Exists(dest)) return; // Already backed up in this operation
+        var dir = Path.GetDirectoryName(dest);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        File.Copy(filePath, dest, overwrite: false);
+    }
+
+    private static void CopyDirectory(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+        {
+            var destFile = Path.Combine(destDir, Path.GetFileName(file));
+            File.Copy(file, destFile, overwrite: true);
+        }
+
+        foreach (var subDir in Directory.GetDirectories(sourceDir))
+        {
+            var destSub = Path.Combine(destDir, Path.GetFileName(subDir));
+            CopyDirectory(subDir, destSub);
+        }
+    }
+
+    private static string SanitizeFolderName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
+        return string.IsNullOrWhiteSpace(cleaned) ? "Swapped Mod" : cleaned;
+    }
+
+    private static string ReplaceCaseInsensitive(string input, string oldValue, string newValue)
+    {
+        return Regex.Replace(input, Regex.Escape(oldValue), newValue.Replace("$", "$$"), RegexOptions.IgnoreCase);
+    }
+}

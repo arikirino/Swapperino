@@ -1,0 +1,48 @@
+name: Build Swapperino
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download Dalamud SDK
+        shell: pwsh
+        run: |
+          $dalamudDir = Join-Path $env:RUNNER_TEMP "dalamud"
+          New-Item -ItemType Directory -Force -Path $dalamudDir | Out-Null
+          try {
+            $info = Invoke-RestMethod -Uri "https://kamori.goats.dev/Dalamud/Release/VersionInfo?track=release"
+            $url = $info.downloadUrl
+          } catch {
+            $url = "https://goatcorp.github.io/dalamud-distrib/latest.zip"
+          }
+          if ([string]::IsNullOrWhiteSpace($url)) {
+            $url = "https://goatcorp.github.io/dalamud-distrib/latest.zip"
+          }
+          Write-Host "Downloading Dalamud from $url"
+          $zip = Join-Path $env:RUNNER_TEMP "dalamud.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dalamudDir -Force
+          Remove-Item $zip -Force
+          "DALAMUD_HOME=$dalamudDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Restore & Build
+        run: dotnet build Swapperino/Swapperino.csproj -c Release
+
+      - name: Upload Plugin Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swapperino-latest
+          path: Swapperino/bin/Release/Swapperino/latest.zip
