@@ -320,7 +320,7 @@ public sealed partial class ModScannerService
                     Key = groupKey,
                     MatchedEmote = emote,
                     DisplayName = emote != null
-                        ? (string.IsNullOrEmpty(emote.SlashCommand) ? emote.Name : $"{emote.Name} ({emote.SlashCommand})")
+                        ? (emote.IsPose || string.IsNullOrEmpty(emote.SlashCommand) ? emote.Name : $"{emote.Name} ({emote.SlashCommand})")
                         : timelineKey,
                     IsLooping = emote?.IsLooping ?? gameData.IsTimelineLooping(timelineKey),
                 };
@@ -351,7 +351,7 @@ public sealed partial class ModScannerService
                     Key = groupKey,
                     MatchedEmote = emote,
                     DisplayName = emote != null
-                        ? (string.IsNullOrEmpty(emote.SlashCommand) ? emote.Name : $"{emote.Name} ({emote.SlashCommand})")
+                        ? (emote.IsPose || string.IsNullOrEmpty(emote.SlashCommand) ? emote.Name : $"{emote.Name} ({emote.SlashCommand})")
                         : timelineKey,
                     IsLooping = emote?.IsLooping ?? gameData.IsTimelineLooping(timelineKey),
                 };

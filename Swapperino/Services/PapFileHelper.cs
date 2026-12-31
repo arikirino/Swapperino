@@ -52,6 +52,78 @@ public static class PapFileHelper
     }
 
     /// <summary>
+    /// Renames a .pap file using full structured rewriting (32-byte header + embedded TMLB C009 cue
+    /// + Havok hit-reaction splicing/removal for default standing idle). Optionally replaces the
+    /// timeline with a zero-length skipped intro. Falls back to simple header patching if the file
+    /// has an unusual layout.
+    /// </summary>
+    public static bool RenamePapFile(
+        string filePath,
+        string targetInternalName,
+        byte[]? vanillaTargetBytes,
+        bool skipIntro,
+        out string? warning)
+    {
+        warning = null;
+        if (string.IsNullOrWhiteSpace(targetInternalName) || !File.Exists(filePath))
+            return false;
+
+        try
+        {
+            var doc = PapDocument.ReadFromFile(filePath);
+            PapDocument? vanillaDoc = null;
+            if (vanillaTargetBytes is { Length: > 0 })
+            {
+                try { vanillaDoc = new PapDocument(vanillaTargetBytes); }
+                catch { vanillaDoc = null; }
+            }
+
+            var resolvedTargetName = vanillaDoc?.MainAnimationName ?? targetInternalName;
+            doc = doc.Rename(resolvedTargetName, vanillaDoc);
+            if (skipIntro)
+                doc = doc.WithSkippedIntro();
+
+            File.WriteAllBytes(filePath, doc.Save());
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or ArgumentException or IndexOutOfRangeException or OverflowException)
+        {
+            // Fallback to safe fixed-size 32-byte header patch
+            var fallbackOk = PatchAnimationNames(filePath, [targetInternalName], out var patchWarn);
+            var extra = skipIntro ? " Couldn't skip intro on this file's layout." : string.Empty;
+            warning = string.IsNullOrEmpty(patchWarn)
+                ? $"Used basic header rename for {Path.GetFileName(filePath)} ({ex.Message}).{extra}"
+                : $"{patchWarn}{extra}";
+            return fallbackOk;
+        }
+        catch (Exception ex)
+        {
+            warning = $"Couldn't patch {Path.GetFileName(filePath)}: {ex.Message}";
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Creates a zero-length skipped-intro .pap from a vanilla intro .pap so the game jumps straight to the loop.
+    /// </summary>
+    public static bool TryCreateSkippedIntroPap(byte[] vanillaIntroBytes, out byte[]? result, out string? warning)
+    {
+        result = null;
+        warning = null;
+        try
+        {
+            var doc = new PapDocument(vanillaIntroBytes);
+            result = doc.WithSkippedIntro().Save();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            warning = $"Couldn't build skip-intro animation: {ex.Message}";
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Patches animation name slots (fixed 32-byte null-padded ASCII fields) in a .pap file.
     /// Never changes file size or offsets, so Havok and timeline blocks stay intact.
     /// </summary>

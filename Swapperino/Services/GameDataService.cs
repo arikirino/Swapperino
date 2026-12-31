@@ -129,6 +129,7 @@ public sealed class GameDataService
         try
         {
             var timelineSheet = dataManager.GetExcelSheet<ActionTimeline>();
+            var animatedIds = new HashSet<uint>();
             if (timelineSheet != null)
             {
                 foreach (var tl in timelineSheet)
@@ -136,8 +137,13 @@ public sealed class GameDataService
                     var key = tl.Key.ExtractText();
                     if (!string.IsNullOrWhiteSpace(key))
                         timelineLoopMap[key] = tl.IsLoop;
+                    if (tl.ActionTimelineIDMode == 1)
+                        animatedIds.Add(tl.RowId);
                 }
             }
+
+            // 1. Add standard character poses (Standing, Chair, Ground, Sleep)
+            LoadPoses();
 
             var emoteSheet = dataManager.GetExcelSheet<Emote>();
             if (emoteSheet == null) return;
@@ -150,9 +156,12 @@ public sealed class GameDataService
 
                 var keys = new List<string>();
                 var isLooping = false;
+                string? introKey = null;
+                var hasAnimatedIntro = false;
 
-                foreach (var tlRef in row.ActionTimeline)
+                for (var i = 0; i < row.ActionTimeline.Count; i++)
                 {
+                    var tlRef = row.ActionTimeline[i];
                     var tl = tlRef.ValueNullable;
                     if (tl == null) continue;
                     var key = tl.Value.Key.ExtractText();
@@ -161,6 +170,12 @@ public sealed class GameDataService
                         keys.Add(key);
                     if (tl.Value.IsLoop)
                         isLooping = true;
+
+                    if (i == 1 && key.EndsWith("_start", StringComparison.OrdinalIgnoreCase))
+                    {
+                        introKey = key;
+                        hasAnimatedIntro = animatedIds.Contains(tlRef.RowId);
+                    }
                 }
 
                 if (keys.Count == 0)
@@ -176,10 +191,12 @@ public sealed class GameDataService
                     Name = name,
                     SlashCommand = slash,
                     IconId = row.Icon,
-                    IsLooping = isLooping || keys.Count > 1,
+                    IsLooping = isLooping || keys.Count > 1 || primaryKey.EndsWith("_loop", StringComparison.OrdinalIgnoreCase),
                     TimelineKeys = keys,
                     PrimaryTimelineKey = primaryKey,
                     PrimaryLeafName = primaryLeaf,
+                    IntroTimelineKey = introKey,
+                    HasAnimatedIntro = hasAnimatedIntro,
                     SearchKey = $"{name.ToLowerInvariant()} {slash.ToLowerInvariant()} {primaryKey.ToLowerInvariant()}",
                 };
 
@@ -194,12 +211,145 @@ public sealed class GameDataService
                 }
             }
 
-            allEmotes.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-            log.Info($"Loaded {allEmotes.Count} emotes.");
+            allEmotes.Sort((a, b) =>
+            {
+                if (a.IsPose != b.IsPose) return a.IsPose ? 1 : -1;
+                if (a.IsPose)
+                {
+                    var k = a.PoseKind.CompareTo(b.PoseKind);
+                    return k != 0 ? k : a.PoseIndex.CompareTo(b.PoseIndex);
+                }
+                return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            });
+            log.Info($"Loaded {allEmotes.Count} emotes and poses.");
         }
         catch (Exception ex)
         {
             log.Error(ex, "Failed to load Emote sheet.");
+        }
+    }
+
+    private void LoadPoses()
+    {
+        uint nextPoseRowId = 900_000;
+        void AddPose(PoseKind kind, int index, string papKey, string? aliasKey, string? startKey)
+        {
+            // Check if this pose exists in game files for either Midlander male or female
+            if (ResolveGamePapPath(201, papKey) == null && ResolveGamePapPath(101, papKey) == null)
+                return;
+
+            var kindLabel = kind switch
+            {
+                PoseKind.Standing => "Standing",
+                PoseKind.Chair => "Chair",
+                PoseKind.Ground => "Ground",
+                PoseKind.Sleep => "Sleep",
+                _ => "Pose",
+            };
+            var icon = kind switch
+            {
+                PoseKind.Standing => 246268u,
+                PoseKind.Chair => 246256u,
+                PoseKind.Ground => 246254u,
+                _ => 246325u,
+            };
+
+            var name = index == 0 ? $"{kindLabel}: Default" : $"{kindLabel}: Pose {index}";
+            var keys = new List<string> { papKey };
+            var hasIntro = startKey != null && (ResolveGamePapPath(201, startKey) != null || ResolveGamePapPath(101, startKey) != null);
+            if (hasIntro && startKey != null)
+                keys.Add(startKey);
+
+            var entry = new GameEmoteEntry
+            {
+                RowId = nextPoseRowId++,
+                Name = name,
+                SlashCommand = "/cpose",
+                IconId = icon,
+                IsLooping = true,
+                PoseKind = kind,
+                PoseIndex = index,
+                TimelineKeys = keys,
+                PrimaryTimelineKey = papKey,
+                PrimaryLeafName = ExtractLeafName(papKey),
+                IntroTimelineKey = hasIntro ? startKey : null,
+                HasAnimatedIntro = hasIntro,
+                SearchKey = $"{name.ToLowerInvariant()} pose cpose {papKey.ToLowerInvariant()} {(aliasKey ?? "").ToLowerInvariant()}",
+            };
+
+            allEmotes.Add(entry);
+            emoteByTimelineKey.TryAdd(papKey, entry);
+            emoteByLeafName.TryAdd(ExtractLeafName(papKey), entry);
+            if (!string.IsNullOrEmpty(aliasKey))
+                emoteByTimelineKey.TryAdd(aliasKey, entry);
+            if (hasIntro && startKey != null)
+            {
+                emoteByTimelineKey.TryAdd(startKey, entry);
+                emoteByLeafName.TryAdd(ExtractLeafName(startKey), entry);
+            }
+        }
+
+        AddPose(PoseKind.Standing, 0, "resident/idle", "normal/idle", null);
+        AddPose(PoseKind.Chair, 0, "emote/sit", null, null);
+        AddPose(PoseKind.Ground, 0, "emote/jmn", null, null);
+        AddPose(PoseKind.Sleep, 0, "emote/bed_liedown_loop", null, "emote/bed_liedown_start");
+
+        foreach (var (kind, prefix) in new[] { (PoseKind.Standing, ""), (PoseKind.Chair, "s_"), (PoseKind.Ground, "j_"), (PoseKind.Sleep, "l_") })
+        {
+            for (var i = 1; i < 10; i++)
+                AddPose(kind, i, $"emote/{prefix}pose{i:00}_loop", null, $"emote/{prefix}pose{i:00}_start");
+        }
+    }
+
+    public static int GetParentRaceId(int raceId) => raceId switch
+    {
+        101 => 0,
+        201 => 101,
+        1201 => 1101,
+        1501 => 901,
+        1601 => 1001,
+        _ => (raceId / 100) % 2 == 0 ? 201 : 101,
+    };
+
+    public static int ParseRaceIdFromSkeleton(string skeletonCode)
+    {
+        if (skeletonCode.Length >= 5 && (skeletonCode[0] == 'c' || skeletonCode[0] == 'C')
+            && int.TryParse(skeletonCode.AsSpan(1, 4), out var race))
+            return race;
+        return 201;
+    }
+
+    /// <summary>
+    /// Resolves a game .pap path for a race using FFXIV's race fallback chain.
+    /// </summary>
+    public string? ResolveGamePapPath(int raceId, string timelineKey)
+    {
+        var clean = timelineKey.Replace('\\', '/');
+        if (clean.StartsWith("bt_common/", StringComparison.OrdinalIgnoreCase))
+            clean = clean["bt_common/".Length..];
+        if (clean.Equals("normal/idle", StringComparison.OrdinalIgnoreCase))
+            clean = "resident/idle";
+
+        for (var r = raceId; r != 0; r = GetParentRaceId(r))
+        {
+            var route = $"chara/human/c{r:0000}/animation/a0001/bt_common/{clean}.pap";
+            if (dataManager.FileExists(route))
+                return route;
+        }
+
+        return null;
+    }
+
+    public byte[]? GetGameFileBytes(string gamePath)
+    {
+        try
+        {
+            return dataManager.FileExists(gamePath) ? dataManager.GetFile(gamePath)?.Data : null;
+        }
+        catch (Exception ex)
+        {
+            log.Debug(ex, "Could not read game file {Path}", gamePath);
+            return null;
         }
     }
 

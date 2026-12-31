@@ -21,6 +21,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly PenumbraIpcService penumbra;
     private readonly ModScannerService scanner;
     private readonly ModSwapService swapper;
+    private readonly AnimationPreviewService preview;
     private readonly MainWindow mainWindow;
 
     public Plugin(
@@ -28,6 +29,8 @@ public sealed class Plugin : IDalamudPlugin
         ICommandManager commandManager,
         IDataManager dataManager,
         ITextureProvider textureProvider,
+        IObjectTable objectTable,
+        IFramework framework,
         IPluginLog pluginLog)
     {
         this.pluginInterface = pluginInterface;
@@ -40,8 +43,9 @@ public sealed class Plugin : IDalamudPlugin
         gameData = new GameDataService(dataManager, pluginLog);
         penumbra = new PenumbraIpcService(pluginInterface, pluginLog);
         scanner = new ModScannerService(gameData, pluginLog);
-        swapper = new ModSwapService(penumbra, pluginLog, configDir);
-        mainWindow = new MainWindow(config, gameData, penumbra, scanner, swapper, textureProvider);
+        swapper = new ModSwapService(penumbra, gameData, pluginLog, configDir);
+        preview = new AnimationPreviewService(objectTable, framework, penumbra, pluginLog);
+        mainWindow = new MainWindow(config, gameData, penumbra, scanner, swapper, preview, textureProvider);
 
         windowSystem.AddWindow(mainWindow);
 
@@ -99,6 +103,7 @@ public sealed class Plugin : IDalamudPlugin
         commandManager.RemoveHandler(PrimaryCommand);
         commandManager.RemoveHandler(AliasCommand);
 
+        preview.Dispose();
         windowSystem.RemoveAllWindows();
     }
 }

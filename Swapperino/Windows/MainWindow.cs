@@ -34,6 +34,7 @@ public sealed class MainWindow : Window
     private readonly PenumbraIpcService penumbra;
     private readonly ModScannerService scanner;
     private readonly ModSwapService swapper;
+    private readonly AnimationPreviewService preview;
     private readonly ITextureProvider textureProvider;
 
     private ActiveTab currentTab = ActiveTab.Gear;
@@ -82,6 +83,7 @@ public sealed class MainWindow : Window
     private string statusMessage = string.Empty;
     private bool statusIsError;
     private string statusModDir = string.Empty;
+    private GameEmoteEntry? statusPlayEmote;
     private List<string> statusWarnings = [];
 
     public MainWindow(
@@ -90,6 +92,7 @@ public sealed class MainWindow : Window
         PenumbraIpcService penumbra,
         ModScannerService scanner,
         ModSwapService swapper,
+        AnimationPreviewService preview,
         ITextureProvider textureProvider)
         : base($"Swapperino v{GetVersionString()}###SwapperinoMain")
     {
@@ -98,6 +101,7 @@ public sealed class MainWindow : Window
         this.penumbra = penumbra;
         this.scanner = scanner;
         this.swapper = swapper;
+        this.preview = preview;
         this.textureProvider = textureProvider;
 
         createCopy = config.CreateCopyByDefault;
@@ -148,6 +152,7 @@ public sealed class MainWindow : Window
         statusMessage = string.Empty;
         statusIsError = false;
         statusModDir = string.Empty;
+        statusPlayEmote = null;
         statusWarnings = [];
     }
 
@@ -446,7 +451,10 @@ public sealed class MainWindow : Window
         if (ImGui.Button("Clear"))
         {
             foreach (var a in currentScan.AnimGroups)
+            {
                 a.TargetEmote = null;
+                a.SkipIntro = false;
+            }
         }
 
         ImGui.Spacing();
@@ -454,17 +462,18 @@ public sealed class MainWindow : Window
         var footerHeight = string.IsNullOrEmpty(statusMessage) ? 105f : 155f;
         var tableHeight = Math.Max(140f, ImGui.GetContentRegionAvail().Y - footerHeight);
 
-        using (var table = ImRaii.Table("##AnimSwapTable", 4,
+        using (var table = ImRaii.Table("##AnimSwapTable", 5,
                    ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp,
                    new Vector2(0, tableHeight)))
         {
             if (table)
             {
                 ImGui.TableSetupScrollFreeze(0, 1);
-                ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, 68f);
-                ImGui.TableSetupColumn("Mod replaces", ImGuiTableColumnFlags.WidthStretch, 1.0f);
+                ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, 56f);
+                ImGui.TableSetupColumn("Mod replaces", ImGuiTableColumnFlags.WidthStretch, 0.95f);
                 ImGui.TableSetupColumn("", ImGuiTableColumnFlags.WidthFixed, 22f);
-                ImGui.TableSetupColumn("Swap to emote", ImGuiTableColumnFlags.WidthStretch, 1.15f);
+                ImGui.TableSetupColumn("Swap to emote", ImGuiTableColumnFlags.WidthStretch, 1.1f);
+                ImGui.TableSetupColumn("Options", ImGuiTableColumnFlags.WidthFixed, 140f);
                 ImGui.TableHeadersRow();
 
                 for (var i = 0; i < currentScan.AnimGroups.Count; i++)
@@ -475,7 +484,8 @@ public sealed class MainWindow : Window
 
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
-                    ImGui.TextColored(row.IsLooping ? Blue : Muted, row.IsLooping ? "Loop" : "Once");
+                    var typeLabel = row.MatchedEmote?.IsPose == true ? "Pose" : (row.IsLooping ? "Loop" : "Once");
+                    ImGui.TextColored(row.IsLooping ? Blue : Muted, typeLabel);
 
                     ImGui.TableNextColumn();
                     DrawGameIcon(row.MatchedEmote?.IconId ?? 0, 22f);
@@ -504,13 +514,17 @@ public sealed class MainWindow : Window
 
                     var btnWidth = Math.Max(110f, ImGui.GetContentRegionAvail().X - clearWidth - 4f);
                     var btnLabel = row.TargetEmote != null
-                        ? (string.IsNullOrEmpty(row.TargetEmote.SlashCommand) ? row.TargetEmote.Name : $"{row.TargetEmote.Name} ({row.TargetEmote.SlashCommand})")
+                        ? (row.TargetEmote.IsPose || string.IsNullOrEmpty(row.TargetEmote.SlashCommand)
+                            ? row.TargetEmote.Name
+                            : $"{row.TargetEmote.Name} ({row.TargetEmote.SlashCommand})")
                         : "Pick emote...";
 
                     if (ImGui.Button($"{btnLabel}##PickEmote", new Vector2(btnWidth, 0)))
                     {
                         activeAnimRow = row;
-                        pickerEmoteFilter = (config.PreferLoopingEmotes && row.IsLooping) ? 1 : 0;
+                        pickerEmoteFilter = row.MatchedEmote?.IsPose == true
+                            ? 3
+                            : (config.PreferLoopingEmotes && row.IsLooping ? 1 : 0);
                         pickerSearch = string.Empty;
                         lastPickerQuery = "\0";
                         lastPickerEmoteFilter = -1;
@@ -522,7 +536,31 @@ public sealed class MainWindow : Window
                     {
                         ImGui.SameLine(0, 4f);
                         if (ImGui.Button("x##ClearEmote", new Vector2(24f, 0)))
+                        {
                             row.TargetEmote = null;
+                            row.SkipIntro = false;
+                        }
+                    }
+
+                    // Col 4: Play preview + Skip intro
+                    ImGui.TableNextColumn();
+                    var playTarget = row.TargetEmote ?? row.MatchedEmote;
+                    using (ImRaii.Disabled(playTarget == null))
+                    {
+                        if (ImGui.SmallButton("Play##PlayRow") && playTarget != null)
+                            PreviewEmote(playTarget);
+                    }
+                    if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && playTarget != null)
+                        ImGui.SetTooltip($"Play {playTarget.Name} on your character");
+
+                    if (row.TargetEmote is { HasAnimatedIntro: true })
+                    {
+                        ImGui.SameLine(0, 6f);
+                        var skip = row.SkipIntro;
+                        if (ImGui.Checkbox("Skip intro", ref skip))
+                            row.SkipIntro = skip;
+                        if (ImGui.IsItemHovered())
+                            ImGui.SetTooltip("Skips the opening animation and goes straight to the loop");
                     }
                 }
             }
@@ -572,6 +610,16 @@ public sealed class MainWindow : Window
             config.Save();
         }
 
+        ImGui.SameLine();
+        var notifySync = config.NotifySyncPlugins;
+        if (ImGui.Checkbox("Notify sync plugins", ref notifySync))
+        {
+            config.NotifySyncPlugins = notifySync;
+            config.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Toggles an enabled mod off and on after editing so sync plugins pick up the change");
+
         if (createCopy)
         {
             ImGui.AlignTextToFramePadding();
@@ -602,6 +650,13 @@ public sealed class MainWindow : Window
                 ImGui.SameLine();
                 if (ImGui.SmallButton("Open in Penumbra##StatusOpen"))
                     penumbra.OpenModInPenumbra(statusModDir, statusModDir);
+            }
+
+            if (!statusIsError && statusPlayEmote != null)
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"Play {statusPlayEmote.Name}##StatusPlay"))
+                    PreviewEmote(statusPlayEmote);
             }
 
             foreach (var warn in statusWarnings.Take(2))
@@ -747,6 +802,8 @@ public sealed class MainWindow : Window
         if (ImGui.RadioButton("Looping##EmoteLoop", pickerEmoteFilter == 1)) pickerEmoteFilter = 1;
         ImGui.SameLine();
         if (ImGui.RadioButton("One-shot##EmoteOnce", pickerEmoteFilter == 2)) pickerEmoteFilter = 2;
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Poses##EmotePoses", pickerEmoteFilter == 3)) pickerEmoteFilter = 3;
 
         if (focusPickerSearch)
         {
@@ -754,7 +811,7 @@ public sealed class MainWindow : Window
             focusPickerSearch = false;
         }
         ImGui.SetNextItemWidth(-1);
-        ImGui.InputTextWithHint("##EmotePickerSearch", "Search emotes...", ref pickerSearch, 128);
+        ImGui.InputTextWithHint("##EmotePickerSearch", "Search emotes or poses...", ref pickerSearch, 128);
 
         var query = pickerSearch.Trim().ToLowerInvariant();
         if (query != lastPickerQuery || pickerEmoteFilter != lastPickerEmoteFilter)
@@ -764,8 +821,9 @@ public sealed class MainWindow : Window
 
             IEnumerable<GameEmoteEntry> pool = pickerEmoteFilter switch
             {
-                1 => gameData.AllEmotes.Where(e => e.IsLooping),
-                2 => gameData.AllEmotes.Where(e => !e.IsLooping),
+                1 => gameData.AllEmotes.Where(e => e.IsLooping && !e.IsPose),
+                2 => gameData.AllEmotes.Where(e => !e.IsLooping && !e.IsPose),
+                3 => gameData.AllEmotes.Where(e => e.IsPose),
                 _ => gameData.AllEmotes,
             };
             if (string.IsNullOrEmpty(query))
@@ -795,12 +853,14 @@ public sealed class MainWindow : Window
                 using var id = ImRaii.PushId((int)emote.RowId);
                 DrawGameIcon(emote.IconId, 20f);
                 ImGui.SameLine(0, 6f);
-                var label = string.IsNullOrEmpty(emote.SlashCommand)
+                var label = emote.IsPose || string.IsNullOrEmpty(emote.SlashCommand)
                     ? emote.Name
                     : $"{emote.Name}  ({emote.SlashCommand})";
                 if (ImGui.Selectable(label, false, ImGuiSelectableFlags.None, new Vector2(0, 22f)))
                 {
                     activeAnimRow.TargetEmote = emote;
+                    if (!emote.HasAnimatedIntro)
+                        activeAnimRow.SkipIntro = false;
                     ImGui.CloseCurrentPopup();
                 }
             }
@@ -891,15 +951,29 @@ public sealed class MainWindow : Window
         statusWarnings = [];
     }
 
+    private void PreviewEmote(GameEmoteEntry entry)
+    {
+        var err = preview.Play(entry);
+        if (err != null)
+        {
+            statusMessage = err;
+            statusIsError = true;
+            statusModDir = string.Empty;
+            statusPlayEmote = null;
+            statusWarnings = [];
+        }
+    }
+
     private void ApplyCurrentGearSwaps()
     {
         if (currentScan == null) return;
         var active = currentScan.GearItems.Where(g => g.TargetItem != null).ToList();
-        var res = swapper.ApplyGearSwaps(currentScan, active, createCopy, copyNameInput, config.AutoRedrawAfterSwap);
+        var res = swapper.ApplyGearSwaps(currentScan, active, createCopy, copyNameInput, config.AutoRedrawAfterSwap, config.NotifySyncPlugins);
 
         statusMessage = res.Message;
         statusIsError = !res.Success;
         statusModDir = res.TargetModDir;
+        statusPlayEmote = null;
         statusWarnings = res.Warnings;
 
         if (res.Success)
@@ -924,11 +998,12 @@ public sealed class MainWindow : Window
     {
         if (currentScan == null) return;
         var active = currentScan.AnimGroups.Where(a => a.TargetEmote != null).ToList();
-        var res = swapper.ApplyAnimSwaps(currentScan, active, createCopy, copyNameInput, config.AutoRedrawAfterSwap);
+        var res = swapper.ApplyAnimSwaps(currentScan, active, createCopy, copyNameInput, config.AutoRedrawAfterSwap, config.NotifySyncPlugins);
 
         statusMessage = res.Message;
         statusIsError = !res.Success;
         statusModDir = res.TargetModDir;
+        statusPlayEmote = res.Success ? active.FirstOrDefault()?.TargetEmote : null;
         statusWarnings = res.Warnings;
 
         if (res.Success)

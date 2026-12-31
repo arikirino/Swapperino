@@ -140,6 +140,15 @@ public sealed class GameItemEntry
             : $"e{PrimaryId:D4} v{Variant}";
 }
 
+public enum PoseKind
+{
+    None = 0,
+    Standing,
+    Chair,
+    Ground,
+    Sleep,
+}
+
 public sealed class GameEmoteEntry
 {
     public uint RowId { get; init; }
@@ -147,9 +156,14 @@ public sealed class GameEmoteEntry
     public string SlashCommand { get; init; } = string.Empty;
     public uint IconId { get; init; }
     public bool IsLooping { get; init; }
+    public bool IsPose => PoseKind != PoseKind.None;
+    public PoseKind PoseKind { get; init; }
+    public int PoseIndex { get; init; }
     public List<string> TimelineKeys { get; init; } = [];
     public string PrimaryTimelineKey { get; init; } = string.Empty;
     public string PrimaryLeafName { get; init; } = string.Empty;
+    public string? IntroTimelineKey { get; init; }
+    public bool HasAnimatedIntro { get; init; }
     public string SearchKey { get; init; } = string.Empty;
 }
 
@@ -202,6 +216,9 @@ public sealed class DetectedAnimGroup
 
     // User's selected target emote (null = leave unchanged)
     public GameEmoteEntry? TargetEmote { get; set; }
+
+    // When true and target has an intro (_start), replace intro timeline with zero-length skip
+    public bool SkipIntro { get; set; }
 }
 
 public sealed class ModScanResult

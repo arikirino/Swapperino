@@ -15,6 +15,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Automatically redraw the local player after a swap finishes.</summary>
     public bool AutoRedrawAfterSwap { get; set; } = true;
 
+    /// <summary>Briefly toggle an enabled mod off and on after a swap so sync plugins pick up the edit.</summary>
+    public bool NotifySyncPlugins { get; set; } = true;
+
     /// <summary>Only show looping emotes by default when swapping a looping emote.</summary>
     public bool PreferLoopingEmotes { get; set; } = true;
 

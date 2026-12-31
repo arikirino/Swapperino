@@ -17,6 +17,9 @@ public sealed class PenumbraIpcService
     private readonly ICallGateSubscriber<int, int, object?> redrawObject;
     private readonly ICallGateSubscriber<int, object?> redrawAll;
     private readonly ICallGateSubscriber<int, string, string, int> openMainWindow;
+    private readonly ICallGateSubscriber<int, (bool, bool, (Guid, string))> getCollectionForObject;
+    private readonly ICallGateSubscriber<Guid, string, string, bool, (int, (bool, int, Dictionary<string, List<string>>, bool)?)> getCurrentModSettings;
+    private readonly ICallGateSubscriber<Guid, string, string, bool, int> trySetMod;
 
     public bool IsAvailable { get; private set; }
     public string ModDirectory { get; private set; } = string.Empty;
@@ -34,6 +37,9 @@ public sealed class PenumbraIpcService
         redrawObject = pluginInterface.GetIpcSubscriber<int, int, object?>("Penumbra.RedrawObject.V5");
         redrawAll = pluginInterface.GetIpcSubscriber<int, object?>("Penumbra.RedrawAll.V5");
         openMainWindow = pluginInterface.GetIpcSubscriber<int, string, string, int>("Penumbra.OpenMainWindow.V5");
+        getCollectionForObject = pluginInterface.GetIpcSubscriber<int, (bool, bool, (Guid, string))>("Penumbra.GetCollectionForObject.V5");
+        getCurrentModSettings = pluginInterface.GetIpcSubscriber<Guid, string, string, bool, (int, (bool, int, Dictionary<string, List<string>>, bool)?)>("Penumbra.GetCurrentModSettings.V5");
+        trySetMod = pluginInterface.GetIpcSubscriber<Guid, string, string, bool, int>("Penumbra.TrySetMod.V5");
 
         RefreshStatus();
     }
@@ -177,6 +183,31 @@ public sealed class PenumbraIpcService
         catch (Exception ex)
         {
             log.Debug(ex, "Penumbra OpenMainWindow failed.");
+        }
+    }
+
+    /// <summary>
+    /// Sync plugins only react to a mod being toggled off/on, not in-place file edits.
+    /// If the mod is enabled in the local player's collection, toggle it off and right back on.
+    /// </summary>
+    public void TryNudgeSyncPlugins(string modDirectoryName)
+    {
+        try
+        {
+            var (valid, _, collection) = getCollectionForObject.InvokeFunc(0);
+            if (!valid || collection.Item1 == Guid.Empty)
+                return;
+
+            var (rc, state) = getCurrentModSettings.InvokeFunc(collection.Item1, modDirectoryName, string.Empty, false);
+            if (rc is not (0 or 1) || state is not { Item1: true })
+                return;
+
+            trySetMod.InvokeFunc(collection.Item1, modDirectoryName, string.Empty, false);
+            trySetMod.InvokeFunc(collection.Item1, modDirectoryName, string.Empty, true);
+        }
+        catch (Exception ex)
+        {
+            log.Debug(ex, "Penumbra sync nudge failed for {Mod}.", modDirectoryName);
         }
     }
 }

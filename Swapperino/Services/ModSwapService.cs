@@ -11,6 +11,7 @@ public sealed partial class ModSwapService
     private static readonly JsonSerializerOptions WriteOpts = new() { WriteIndented = true };
 
     private readonly PenumbraIpcService penumbra;
+    private readonly GameDataService gameData;
     private readonly IPluginLog log;
     private readonly string backupsRoot;
 
@@ -57,9 +58,10 @@ public sealed partial class ModSwapService
     [GeneratedRegex(@"^(chara/action/)(.+)\.tmb$", RegexOptions.IgnoreCase)]
     private static partial Regex ActionTmbRewriteRegex();
 
-    public ModSwapService(PenumbraIpcService penumbra, IPluginLog log, string configDir)
+    public ModSwapService(PenumbraIpcService penumbra, GameDataService gameData, IPluginLog log, string configDir)
     {
         this.penumbra = penumbra;
+        this.gameData = gameData;
         this.log = log;
         backupsRoot = Path.Combine(configDir, "backups");
     }
@@ -69,7 +71,8 @@ public sealed partial class ModSwapService
         IReadOnlyList<DetectedGearItem> swapsToApply,
         bool createCopy,
         string? copyDisplayName,
-        bool autoRedraw)
+        bool autoRedraw,
+        bool notifySyncPlugins = true)
     {
         var activeSwaps = swapsToApply.Where(s => s.TargetItem != null).ToList();
         if (activeSwaps.Count == 0)
@@ -225,7 +228,7 @@ public sealed partial class ModSwapService
             }
 
             // Notify Penumbra
-            FinalizeWithPenumbra(createCopy, targetDirName, copyDisplayName ?? scan.ModDisplayName, autoRedraw, warnings);
+            FinalizeWithPenumbra(createCopy, targetDirName, copyDisplayName ?? scan.ModDisplayName, autoRedraw, notifySyncPlugins, warnings);
 
             var result = new SwapOperationResult
             {
@@ -254,7 +257,8 @@ public sealed partial class ModSwapService
         IReadOnlyList<DetectedAnimGroup> swapsToApply,
         bool createCopy,
         string? copyDisplayName,
-        bool autoRedraw)
+        bool autoRedraw,
+        bool notifySyncPlugins = true)
     {
         var activeSwaps = swapsToApply.Where(s => s.TargetEmote != null).ToList();
         if (activeSwaps.Count == 0)
@@ -272,7 +276,7 @@ public sealed partial class ModSwapService
             var binaryPatched = 0;
 
             var jsonFiles = GetEditableJsonFiles(targetFullPath);
-            var papsToPatch = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var papsToPatch = new Dictionary<string, PapPatchJob>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var jsonPath in jsonFiles)
             {
@@ -286,16 +290,16 @@ public sealed partial class ModSwapService
                 {
                     if (container["Files"] is JsonObject filesObj)
                     {
-                        var updated = new List<(string OldKey, string NewKey, string LocalRel, List<string>? TargetLeafNames)>();
+                        var updated = new List<(string OldKey, string NewKey, string LocalRel, PapPatchJob? PatchJob, bool ExactRace, DetectedAnimGroup? Swap, int RaceId, bool IsIntro)>();
 
                         foreach (var kvp in filesObj)
                         {
                             var oldKey = kvp.Key;
                             var localRel = kvp.Value?.GetValue<string>() ?? string.Empty;
 
-                            if (TryRewriteAnimPath(oldKey, activeSwaps, out var newKey, out var targetLeaves))
+                            if (TryRewriteAnimPath(oldKey, activeSwaps, out var newKey, out var patchJob, out var exactRace, out var matchedSwap, out var raceId, out var isIntro))
                             {
-                                updated.Add((oldKey, newKey, localRel, targetLeaves));
+                                updated.Add((oldKey, newKey, localRel, patchJob, exactRace, matchedSwap, raceId, isIntro));
                             }
                         }
 
@@ -303,16 +307,57 @@ public sealed partial class ModSwapService
                         {
                             foreach (var item in updated)
                                 filesObj.Remove(item.OldKey);
-                            foreach (var item in updated)
+
+                            // Apply fallback-race matches first so exact-race files win if two races map to the same fallback path
+                            foreach (var item in updated.OrderBy(u => u.ExactRace))
                             {
                                 filesObj[item.NewKey] = item.LocalRel;
                                 pathsRewritten++;
                                 fileModified = true;
 
-                                if (item.TargetLeafNames != null && !string.IsNullOrWhiteSpace(item.LocalRel))
+                                if (item.PatchJob != null && !string.IsNullOrWhiteSpace(item.LocalRel))
                                 {
                                     var diskPath = Path.Combine(targetFullPath, item.LocalRel);
-                                    papsToPatch[diskPath] = item.TargetLeafNames;
+                                    papsToPatch[diskPath] = item.PatchJob;
+                                }
+                            }
+
+                            // If SkipIntro is enabled and the mod didn't already supply an intro .pap, generate a skipped-intro file from vanilla
+                            var coveredIntroPaths = new HashSet<string>(
+                                updated.Where(u => u.IsIntro).Select(u => u.NewKey),
+                                StringComparer.OrdinalIgnoreCase);
+
+                            foreach (var grp in updated.Where(u => u.Swap is { SkipIntro: true, TargetEmote: { HasAnimatedIntro: true, IntroTimelineKey: not null } })
+                                         .Select(u => (u.Swap!.TargetEmote!, u.RaceId))
+                                         .Distinct())
+                            {
+                                var (targetEmote, raceId) = grp;
+                                var introGamePath = gameData.ResolveGamePapPath(raceId, targetEmote.IntroTimelineKey!);
+                                if (introGamePath == null || coveredIntroPaths.Contains(introGamePath))
+                                    continue;
+
+                                var vanillaIntro = gameData.GetGameFileBytes(introGamePath);
+                                if (vanillaIntro == null)
+                                    continue;
+
+                                if (PapFileHelper.TryCreateSkippedIntroPap(vanillaIntro, out var skippedBytes, out var skipWarn) && skippedBytes != null)
+                                {
+                                    var skipDir = Path.Combine(targetFullPath, "swapperino_skip_intro");
+                                    Directory.CreateDirectory(skipDir);
+                                    var fileName = $"c{raceId:D4}_{GameDataService.ExtractLeafName(targetEmote.IntroTimelineKey!)}.pap";
+                                    var relPath = Path.Combine("swapperino_skip_intro", fileName);
+                                    var diskPath = Path.Combine(targetFullPath, relPath);
+                                    File.WriteAllBytes(diskPath, skippedBytes);
+
+                                    filesObj[introGamePath] = relPath;
+                                    coveredIntroPaths.Add(introGamePath);
+                                    pathsRewritten++;
+                                    binaryPatched++;
+                                    fileModified = true;
+                                }
+                                else if (!string.IsNullOrEmpty(skipWarn))
+                                {
+                                    warnings.Add(skipWarn);
                                 }
                             }
                         }
@@ -325,8 +370,8 @@ public sealed partial class ModSwapService
                         {
                             var oldKey = kvp.Key;
                             var oldVal = kvp.Value?.GetValue<string>() ?? string.Empty;
-                            var keyChanged = TryRewriteAnimPath(oldKey, activeSwaps, out var newKey, out _);
-                            var valChanged = TryRewriteAnimPath(oldVal, activeSwaps, out var newVal, out _);
+                            var keyChanged = TryRewriteAnimPath(oldKey, activeSwaps, out var newKey, out _, out _, out _, out _, out _);
+                            var valChanged = TryRewriteAnimPath(oldVal, activeSwaps, out var newVal, out _, out _, out _, out _, out _);
                             if (keyChanged || valChanged)
                                 updated.Add((oldKey, keyChanged ? newKey : oldKey, valChanged ? newVal : oldVal));
                         }
@@ -349,19 +394,19 @@ public sealed partial class ModSwapService
                     File.WriteAllText(jsonPath, rootNode.ToJsonString(WriteOpts));
             }
 
-            // Patch internal 32-byte animation names inside each .pap file
-            foreach (var (diskPath, targetLeaves) in papsToPatch)
+            // Rewrite .pap headers, embedded TMLB C009 cues, default-idle hit-reaction tracks, and optional skipped intros
+            foreach (var (diskPath, job) in papsToPatch)
             {
                 if (!createCopy && backupDir != null)
                     BackupSingleFile(targetFullPath, diskPath, backupDir);
 
-                if (PapFileHelper.PatchAnimationNames(diskPath, targetLeaves, out var warn))
+                if (PapFileHelper.RenamePapFile(diskPath, job.TargetLeafName, job.VanillaTargetBytes, job.SkipIntro, out var warn))
                     binaryPatched++;
                 if (!string.IsNullOrEmpty(warn))
                     warnings.Add(warn);
             }
 
-            FinalizeWithPenumbra(createCopy, targetDirName, copyDisplayName ?? scan.ModDisplayName, autoRedraw, warnings);
+            FinalizeWithPenumbra(createCopy, targetDirName, copyDisplayName ?? scan.ModDisplayName, autoRedraw, notifySyncPlugins, warnings);
 
             var result = new SwapOperationResult
             {
@@ -479,6 +524,7 @@ public sealed partial class ModSwapService
         string targetDirName,
         string targetDisplayName,
         bool autoRedraw,
+        bool notifySyncPlugins,
         List<string> warnings)
     {
         if (createCopy)
@@ -491,6 +537,9 @@ public sealed partial class ModSwapService
             if (!penumbra.TryReloadMod(targetDirName, targetDisplayName, out var err) && err != null)
                 warnings.Add(err);
         }
+
+        if (notifySyncPlugins && !createCopy)
+            penumbra.TryNudgeSyncPlugins(targetDirName);
 
         if (autoRedraw)
             penumbra.RedrawSelf();
@@ -828,14 +877,24 @@ public sealed partial class ModSwapService
         return added;
     }
 
-    private static bool TryRewriteAnimPath(
+    private sealed record PapPatchJob(string TargetLeafName, byte[]? VanillaTargetBytes, bool SkipIntro);
+
+    private bool TryRewriteAnimPath(
         string gamePath,
         IReadOnlyList<DetectedAnimGroup> swaps,
         out string rewritten,
-        out List<string>? targetLeafNames)
+        out PapPatchJob? patchJob,
+        out bool exactRace,
+        out DetectedAnimGroup? matchedSwap,
+        out int raceId,
+        out bool isIntro)
     {
         rewritten = gamePath;
-        targetLeafNames = null;
+        patchJob = null;
+        exactRace = true;
+        matchedSwap = null;
+        raceId = 201;
+        isIntro = false;
         var normalized = gamePath.Replace('\\', '/');
 
         var papMatch = HumanPapRewriteRegex().Match(normalized);
@@ -854,16 +913,48 @@ public sealed partial class ModSwapService
             if (match?.TargetEmote == null)
                 return false;
 
+            matchedSwap = match;
             var target = match.TargetEmote;
-            // Pick matching timeline index if both source and target have multiple timelines (e.g. intro + loop)
-            var sourceKeys = match.TimelineKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
-            var idx = sourceKeys.FindIndex(k => k.Equals(cleanRel, StringComparison.OrdinalIgnoreCase));
-            var targetKey = (idx >= 0 && idx < target.TimelineKeys.Count)
-                ? target.TimelineKeys[idx]
-                : target.PrimaryTimelineKey;
+            var sourceIsIntro = cleanRel.EndsWith("_start", StringComparison.OrdinalIgnoreCase);
 
-            rewritten = $"{prefix}bt_common/{targetKey}.pap";
-            targetLeafNames = [GameDataService.ExtractLeafName(targetKey)];
+            string targetKey;
+            if (sourceIsIntro && !string.IsNullOrEmpty(target.IntroTimelineKey))
+            {
+                targetKey = target.IntroTimelineKey;
+                isIntro = true;
+            }
+            else
+            {
+                var sourceKeys = match.TimelineKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+                var idx = sourceKeys.FindIndex(k => k.Equals(cleanRel, StringComparison.OrdinalIgnoreCase));
+                targetKey = (idx >= 0 && idx < target.TimelineKeys.Count)
+                    ? target.TimelineKeys[idx]
+                    : target.PrimaryTimelineKey;
+                isIntro = targetKey.EndsWith("_start", StringComparison.OrdinalIgnoreCase);
+            }
+
+            // Extract race code from prefix (chara/human/cXXXX/...) and resolve race fallback if needed
+            var raceSlash = prefix.IndexOf("chara/human/", StringComparison.OrdinalIgnoreCase);
+            var skelCode = raceSlash >= 0 && prefix.Length >= raceSlash + 17
+                ? prefix.Substring(raceSlash + 12, 5)
+                : "c0201";
+            raceId = GameDataService.ParseRaceIdFromSkeleton(skelCode);
+
+            var resolvedPath = gameData.ResolveGamePapPath(raceId, targetKey);
+            if (resolvedPath != null)
+            {
+                rewritten = resolvedPath;
+                exactRace = resolvedPath.Contains($"/c{raceId:D4}/", StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                rewritten = $"{prefix}bt_common/{targetKey}.pap";
+                exactRace = true;
+            }
+
+            var vanillaBytes = resolvedPath != null ? gameData.GetGameFileBytes(resolvedPath) : null;
+            var skipThisIntro = isIntro && match.SkipIntro;
+            patchJob = new PapPatchJob(GameDataService.ExtractLeafName(targetKey), vanillaBytes, skipThisIntro);
             return true;
         }
 
@@ -878,6 +969,7 @@ public sealed partial class ModSwapService
             if (match?.TargetEmote == null)
                 return false;
 
+            matchedSwap = match;
             var target = match.TargetEmote;
             rewritten = $"chara/action/{target.PrimaryTimelineKey}.tmb";
             return true;
