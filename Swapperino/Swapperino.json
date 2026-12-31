@@ -15,6 +15,6 @@
     "animation",
     "utility"
   ],
-  "Changelog": "v0.2.1\n- Added Swapperino plugin icon.\n- Added structured .pap/TMLB renaming, default standing idle hit-reaction handling, race fallback resolution, Skip intro toggle, one-click Play preview, and optional sync-plugin nudge.",
+  "Changelog": "v0.2.2\n- Fixed a crash when a pose or emote icon has no HiRes texture.\n- Automatically separates emote/animation mods into the Emotes & Anims tab and keeps non-emote mods on Gear & Items.",
   "IconUrl": "https://raw.githubusercontent.com/arikirino/Swapperino/main/assets/icon.png"
 }

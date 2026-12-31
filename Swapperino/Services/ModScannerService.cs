@@ -40,6 +40,59 @@ public sealed partial class ModScannerService
         this.log = log;
     }
 
+    /// <summary>
+    /// Fast lightweight check of a mod's JSON metadata to determine whether it touches gear
+    /// and/or emote/animation files without opening any binary .pap/.mdl files.
+    /// </summary>
+    public static (bool HasGear, bool HasAnims) QuickClassifyMod(string modFullPath)
+    {
+        var hasGear = false;
+        var hasAnims = false;
+
+        if (!Directory.Exists(modFullPath))
+            return (false, false);
+
+        try
+        {
+            void InspectJsonFile(string path)
+            {
+                if (!File.Exists(path) || (hasGear && hasAnims))
+                    return;
+
+                var text = File.ReadAllText(path);
+                if (!hasAnims && (text.Contains(".pap\"", StringComparison.OrdinalIgnoreCase)
+                                  || text.Contains("chara/action/", StringComparison.OrdinalIgnoreCase)))
+                    hasAnims = true;
+
+                if (!hasGear && (text.Contains("chara/equipment/", StringComparison.OrdinalIgnoreCase)
+                                 || text.Contains("chara/accessory/", StringComparison.OrdinalIgnoreCase)
+                                 || text.Contains("chara/weapon/", StringComparison.OrdinalIgnoreCase)
+                                 || text.Contains("\"Imc\"", StringComparison.OrdinalIgnoreCase)
+                                 || text.Contains("\"Eqdp\"", StringComparison.OrdinalIgnoreCase)
+                                 || text.Contains("\"Eqp\"", StringComparison.OrdinalIgnoreCase)))
+                    hasGear = true;
+            }
+
+            InspectJsonFile(Path.Combine(modFullPath, "meta.json"));
+            if (!hasGear || !hasAnims)
+                InspectJsonFile(Path.Combine(modFullPath, "default_mod.json"));
+            if (!hasGear || !hasAnims)
+            {
+                foreach (var groupFile in Directory.EnumerateFiles(modFullPath, "group_*.json"))
+                {
+                    InspectJsonFile(groupFile);
+                    if (hasGear && hasAnims) break;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreadable mod folders during quick classification
+        }
+
+        return (hasGear, hasAnims);
+    }
+
     public ModScanResult ScanMod(ModSummary mod)
     {
         var result = new ModScanResult

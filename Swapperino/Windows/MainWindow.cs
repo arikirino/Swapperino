@@ -39,9 +39,12 @@ public sealed class MainWindow : Window
 
     private ActiveTab currentTab = ActiveTab.Gear;
     private List<ModSummary> mods = [];
+    private int classifyGeneration;
+    private volatile bool isClassifyingMods;
     private string modSearch = string.Empty;
     private string selectedModDir = string.Empty;
     private ModScanResult? currentScan;
+    private readonly HashSet<uint> missingIcons = [];
 
     // Output controls
     private bool createCopy;
@@ -117,10 +120,40 @@ public sealed class MainWindow : Window
 
     public void OpenTab(ActiveTab tab)
     {
-        currentTab = tab;
+        SwitchTab(tab);
         IsOpen = true;
         if (mods.Count == 0)
             RefreshModList();
+    }
+
+    private void SwitchTab(ActiveTab tab)
+    {
+        if (currentTab == tab) return;
+        currentTab = tab;
+
+        if (currentScan != null && !string.IsNullOrEmpty(selectedModDir))
+        {
+            var match = mods.FirstOrDefault(m => m.DirectoryName.Equals(selectedModDir, StringComparison.OrdinalIgnoreCase));
+            if (match != null && !ModBelongsToTab(match, currentTab))
+            {
+                selectedModDir = string.Empty;
+                currentScan = null;
+                ClearStatus();
+            }
+        }
+    }
+
+    private static bool ModBelongsToTab(ModSummary mod, ActiveTab tab)
+    {
+        if (!mod.IsClassified)
+            return tab == ActiveTab.Gear;
+
+        return tab switch
+        {
+            ActiveTab.Emotes => mod.HasAnims,
+            ActiveTab.Gear => !mod.HasAnims || mod.HasGear,
+            _ => true,
+        };
     }
 
     public override void OnOpen()
@@ -130,7 +163,28 @@ public sealed class MainWindow : Window
 
     private void RefreshModList()
     {
-        mods = penumbra.GetMods();
+        var fresh = penumbra.GetMods();
+        mods = fresh;
+
+        var gen = ++classifyGeneration;
+        isClassifyingMods = true;
+        _ = Task.Run(() =>
+        {
+            foreach (var mod in fresh)
+            {
+                if (gen != classifyGeneration)
+                    return;
+
+                var (hasGear, hasAnims) = ModScannerService.QuickClassifyMod(mod.FullPath);
+                mod.HasGear = hasGear;
+                mod.HasAnims = hasAnims;
+                mod.IsClassified = true;
+            }
+
+            if (gen == classifyGeneration)
+                isClassifyingMods = false;
+        });
+
         if (!string.IsNullOrEmpty(selectedModDir))
         {
             var match = mods.FirstOrDefault(m => m.DirectoryName.Equals(selectedModDir, StringComparison.OrdinalIgnoreCase));
@@ -225,7 +279,7 @@ public sealed class MainWindow : Window
         using var col = ImRaii.PushColor(ImGuiCol.Button, active ? PrimaryBtn : new Vector4(0.18f, 0.18f, 0.22f, 0.9f));
         using var colH = ImRaii.PushColor(ImGuiCol.ButtonHovered, active ? PrimaryBtnHover : new Vector4(0.24f, 0.24f, 0.30f, 1.0f));
         if (ImGui.Button(label))
-            currentTab = tab;
+            SwitchTab(tab);
     }
 
     private void DrawPenumbraMissingBanner()
@@ -240,7 +294,12 @@ public sealed class MainWindow : Window
 
     private void DrawModSidebar()
     {
-        ImGui.TextColored(Muted, $"Installed mods ({mods.Count})");
+        var tabMods = mods.Where(m => ModBelongsToTab(m, currentTab)).ToList();
+        var headerLabel = currentTab == ActiveTab.Emotes
+            ? $"Emote & anim mods ({tabMods.Count})"
+            : $"Gear & other mods ({tabMods.Count})";
+
+        ImGui.TextColored(Muted, isClassifyingMods ? $"{headerLabel} (sorting...)" : headerLabel);
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##ModSearch", "Search mods...", ref modSearch, 128);
         ImGui.Spacing();
@@ -249,7 +308,15 @@ public sealed class MainWindow : Window
         using var list = ImRaii.Child("##ModListScroll", new Vector2(0, 0), false);
         if (!list) return;
 
-        foreach (var mod in mods)
+        if (tabMods.Count == 0)
+        {
+            ImGui.TextColored(Muted, isClassifyingMods
+                ? "Sorting mods..."
+                : (currentTab == ActiveTab.Emotes ? "No emote or animation mods found." : "No gear mods found."));
+            return;
+        }
+
+        foreach (var mod in tabMods)
         {
             if (!string.IsNullOrEmpty(query) && !mod.SearchKey.Contains(query, StringComparison.Ordinal))
                 continue;
@@ -1026,17 +1093,35 @@ public sealed class MainWindow : Window
 
     private void DrawGameIcon(uint iconId, float size)
     {
-        if (iconId == 0)
+        if (iconId == 0 || missingIcons.Contains(iconId))
         {
             ImGui.Dummy(new Vector2(size, size));
             return;
         }
 
-        var tex = textureProvider.GetFromGameIcon(new GameIconLookup(iconId)).GetWrapOrDefault();
-        if (tex != null)
-            ImGui.Image(tex.Handle, new Vector2(size, size));
-        else
-            ImGui.Dummy(new Vector2(size, size));
+        try
+        {
+            if (textureProvider.TryGetFromGameIcon(new GameIconLookup(iconId), out var shared)
+                || textureProvider.TryGetFromGameIcon(new GameIconLookup(iconId, hiRes: false), out shared))
+            {
+                var tex = shared.GetWrapOrDefault();
+                if (tex != null)
+                {
+                    ImGui.Image(tex.Handle, new Vector2(size, size));
+                    return;
+                }
+            }
+            else
+            {
+                missingIcons.Add(iconId);
+            }
+        }
+        catch
+        {
+            missingIcons.Add(iconId);
+        }
+
+        ImGui.Dummy(new Vector2(size, size));
     }
 
     private static string GetVersionString()

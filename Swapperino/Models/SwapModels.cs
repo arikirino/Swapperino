@@ -173,6 +173,9 @@ public sealed class ModSummary
     public string DisplayName { get; init; } = string.Empty;
     public string FullPath { get; init; } = string.Empty;
     public string SearchKey { get; init; } = string.Empty;
+    public bool IsClassified { get; set; }
+    public bool HasGear { get; set; }
+    public bool HasAnims { get; set; }
 }
 
 public sealed class DetectedGearItem

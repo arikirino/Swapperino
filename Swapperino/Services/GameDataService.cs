@@ -142,74 +142,85 @@ public sealed class GameDataService
                 }
             }
 
-            // 1. Add standard character poses (Standing, Chair, Ground, Sleep)
-            LoadPoses();
-
             var emoteSheet = dataManager.GetExcelSheet<Emote>();
-            if (emoteSheet == null) return;
-
-            foreach (var row in emoteSheet)
+            var poseIcons = new Dictionary<PoseKind, uint>();
+            if (emoteSheet != null)
             {
-                var name = row.Name.ExtractText();
-                if (string.IsNullOrWhiteSpace(name))
-                    continue;
-
-                var keys = new List<string>();
-                var isLooping = false;
-                string? introKey = null;
-                var hasAnimatedIntro = false;
-
-                for (var i = 0; i < row.ActionTimeline.Count; i++)
+                foreach (var row in emoteSheet)
                 {
-                    var tlRef = row.ActionTimeline[i];
-                    var tl = tlRef.ValueNullable;
-                    if (tl == null) continue;
-                    var key = tl.Value.Key.ExtractText();
-                    if (string.IsNullOrWhiteSpace(key)) continue;
-                    if (!keys.Contains(key, StringComparer.OrdinalIgnoreCase))
-                        keys.Add(key);
-                    if (tl.Value.IsLoop)
-                        isLooping = true;
+                    var name = row.Name.ExtractText();
+                    if (string.IsNullOrWhiteSpace(name))
+                        continue;
 
-                    if (i == 1 && key.EndsWith("_start", StringComparison.OrdinalIgnoreCase))
+                    var keys = new List<string>();
+                    var isLooping = false;
+                    string? introKey = null;
+                    var hasAnimatedIntro = false;
+
+                    for (var i = 0; i < row.ActionTimeline.Count; i++)
                     {
-                        introKey = key;
-                        hasAnimatedIntro = animatedIds.Contains(tlRef.RowId);
+                        var tlRef = row.ActionTimeline[i];
+                        var tl = tlRef.ValueNullable;
+                        if (tl == null) continue;
+                        var key = tl.Value.Key.ExtractText();
+                        if (string.IsNullOrWhiteSpace(key)) continue;
+                        if (!keys.Contains(key, StringComparer.OrdinalIgnoreCase))
+                            keys.Add(key);
+                        if (tl.Value.IsLoop)
+                            isLooping = true;
+
+                        if (i == 1 && key.EndsWith("_start", StringComparison.OrdinalIgnoreCase))
+                        {
+                            introKey = key;
+                            hasAnimatedIntro = animatedIds.Contains(tlRef.RowId);
+                        }
+                    }
+
+                    if (keys.Count == 0)
+                        continue;
+
+                    var slash = row.TextCommand.ValueNullable?.Command.ExtractText() ?? string.Empty;
+                    if (slash.Equals("/cpose", StringComparison.OrdinalIgnoreCase))
+                        poseIcons.TryAdd(PoseKind.Standing, row.Icon);
+                    else if (slash.Equals("/sit", StringComparison.OrdinalIgnoreCase))
+                        poseIcons.TryAdd(PoseKind.Chair, row.Icon);
+                    else if (slash.Equals("/groundsit", StringComparison.OrdinalIgnoreCase))
+                        poseIcons.TryAdd(PoseKind.Ground, row.Icon);
+                    else if (slash.Equals("/doze", StringComparison.OrdinalIgnoreCase))
+                        poseIcons.TryAdd(PoseKind.Sleep, row.Icon);
+
+                    var primaryKey = keys[0];
+                    var primaryLeaf = ExtractLeafName(primaryKey);
+
+                    var entry = new GameEmoteEntry
+                    {
+                        RowId = row.RowId,
+                        Name = name,
+                        SlashCommand = slash,
+                        IconId = row.Icon,
+                        IsLooping = isLooping || keys.Count > 1 || primaryKey.EndsWith("_loop", StringComparison.OrdinalIgnoreCase),
+                        TimelineKeys = keys,
+                        PrimaryTimelineKey = primaryKey,
+                        PrimaryLeafName = primaryLeaf,
+                        IntroTimelineKey = introKey,
+                        HasAnimatedIntro = hasAnimatedIntro,
+                        SearchKey = $"{name.ToLowerInvariant()} {slash.ToLowerInvariant()} {primaryKey.ToLowerInvariant()}",
+                    };
+
+                    allEmotes.Add(entry);
+
+                    foreach (var k in keys)
+                    {
+                        emoteByTimelineKey.TryAdd(k, entry);
+                        var leaf = ExtractLeafName(k);
+                        if (!string.IsNullOrEmpty(leaf))
+                            emoteByLeafName.TryAdd(leaf, entry);
                     }
                 }
-
-                if (keys.Count == 0)
-                    continue;
-
-                var slash = row.TextCommand.ValueNullable?.Command.ExtractText() ?? string.Empty;
-                var primaryKey = keys[0];
-                var primaryLeaf = ExtractLeafName(primaryKey);
-
-                var entry = new GameEmoteEntry
-                {
-                    RowId = row.RowId,
-                    Name = name,
-                    SlashCommand = slash,
-                    IconId = row.Icon,
-                    IsLooping = isLooping || keys.Count > 1 || primaryKey.EndsWith("_loop", StringComparison.OrdinalIgnoreCase),
-                    TimelineKeys = keys,
-                    PrimaryTimelineKey = primaryKey,
-                    PrimaryLeafName = primaryLeaf,
-                    IntroTimelineKey = introKey,
-                    HasAnimatedIntro = hasAnimatedIntro,
-                    SearchKey = $"{name.ToLowerInvariant()} {slash.ToLowerInvariant()} {primaryKey.ToLowerInvariant()}",
-                };
-
-                allEmotes.Add(entry);
-
-                foreach (var k in keys)
-                {
-                    emoteByTimelineKey.TryAdd(k, entry);
-                    var leaf = ExtractLeafName(k);
-                    if (!string.IsNullOrEmpty(leaf))
-                        emoteByLeafName.TryAdd(leaf, entry);
-                }
             }
+
+            // Add standard character poses (Standing, Chair, Ground, Sleep) using real emote icons
+            LoadPoses(poseIcons);
 
             allEmotes.Sort((a, b) =>
             {
@@ -229,7 +240,7 @@ public sealed class GameDataService
         }
     }
 
-    private void LoadPoses()
+    private void LoadPoses(Dictionary<PoseKind, uint> poseIcons)
     {
         uint nextPoseRowId = 900_000;
         void AddPose(PoseKind kind, int index, string papKey, string? aliasKey, string? startKey)
@@ -246,13 +257,7 @@ public sealed class GameDataService
                 PoseKind.Sleep => "Sleep",
                 _ => "Pose",
             };
-            var icon = kind switch
-            {
-                PoseKind.Standing => 246268u,
-                PoseKind.Chair => 246256u,
-                PoseKind.Ground => 246254u,
-                _ => 246325u,
-            };
+            var icon = poseIcons.GetValueOrDefault(kind, 0u);
 
             var name = index == 0 ? $"{kindLabel}: Default" : $"{kindLabel}: Pose {index}";
             var keys = new List<string> { papKey };
