@@ -1,7 +1,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <Authors>ari</Authors>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Description>Batch gear, item, and emote animation swapper for Penumbra mods.</Description>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>

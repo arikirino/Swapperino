@@ -79,6 +79,16 @@ public static class EquipSlotHelpers
         EquipSlotKind.Head or EquipSlotKind.Body or EquipSlotKind.Hands
         or EquipSlotKind.Legs or EquipSlotKind.Feet;
 
+    public static int ToEqdpBitShift(this EquipSlotKind slot) => slot switch
+    {
+        EquipSlotKind.Head or EquipSlotKind.Ears => 0,
+        EquipSlotKind.Body or EquipSlotKind.Neck => 2,
+        EquipSlotKind.Hands or EquipSlotKind.Wrists => 4,
+        EquipSlotKind.Legs or EquipSlotKind.RFinger => 6,
+        EquipSlotKind.Feet or EquipSlotKind.LFinger => 8,
+        _ => 0,
+    };
+
     public static EquipSlotKind FromSuffix(string suffix) => suffix.ToLowerInvariant() switch
     {
         "met" => EquipSlotKind.Head,

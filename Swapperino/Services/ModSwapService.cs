@@ -17,6 +17,31 @@ public sealed partial class ModSwapService
     [GeneratedRegex(@"^chara/(equipment|accessory)/([ea])(\d{4})/", RegexOptions.IgnoreCase)]
     private static partial Regex EquipOrAccPrefixRegex();
 
+    [GeneratedRegex(@"/model/(c\d{4})[ea]\d{4}_", RegexOptions.IgnoreCase)]
+    private static partial Regex ModelRaceCodeRegex();
+
+    private static readonly (string Code, string Gender, string Race)[] RaceCodeTable =
+    [
+        ("c0101", "Male", "Midlander"),
+        ("c0201", "Female", "Midlander"),
+        ("c0301", "Male", "Highlander"),
+        ("c0401", "Female", "Highlander"),
+        ("c0501", "Male", "Elezen"),
+        ("c0601", "Female", "Elezen"),
+        ("c0701", "Male", "Miqote"),
+        ("c0801", "Female", "Miqote"),
+        ("c0901", "Male", "Roegadyn"),
+        ("c1001", "Female", "Roegadyn"),
+        ("c1101", "Male", "Lalafell"),
+        ("c1201", "Female", "Lalafell"),
+        ("c1301", "Male", "AuRa"),
+        ("c1401", "Female", "AuRa"),
+        ("c1501", "Male", "Hrothgar"),
+        ("c1601", "Female", "Hrothgar"),
+        ("c1701", "Male", "Viera"),
+        ("c1801", "Female", "Viera"),
+    ];
+
     [GeneratedRegex(@"^chara/weapon/w(\d{4})/obj/body/b(\d{4})/", RegexOptions.IgnoreCase)]
     private static partial Regex WeaponPathPrefixRegex();
 
@@ -75,6 +100,8 @@ public sealed partial class ModSwapService
 
                 foreach (var container in containers)
                 {
+                    var swappedInContainer = new Dictionary<DetectedGearItem, HashSet<string>>();
+
                     // Rewrite Files
                     if (container["Files"] is JsonObject filesObj)
                     {
@@ -83,9 +110,21 @@ public sealed partial class ModSwapService
                         {
                             var oldKey = kvp.Key;
                             var localRel = kvp.Value?.GetValue<string>() ?? string.Empty;
-                            if (TryRewriteGearPath(oldKey, activeSwaps, out var newKey, out var tokens))
+                            if (TryRewriteGearPath(oldKey, activeSwaps, out var newKey, out var tokens, out var matchedSwap))
                             {
                                 updated.Add((oldKey, newKey, localRel, tokens));
+
+                                if (matchedSwap != null)
+                                {
+                                    if (!swappedInContainer.TryGetValue(matchedSwap, out var races))
+                                    {
+                                        races = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                        swappedInContainer[matchedSwap] = races;
+                                    }
+                                    var raceMatch = ModelRaceCodeRegex().Match(newKey);
+                                    if (raceMatch.Success)
+                                        races.Add(raceMatch.Groups[1].Value.ToLowerInvariant());
+                                }
                             }
                         }
 
@@ -126,8 +165,8 @@ public sealed partial class ModSwapService
                         {
                             var oldKey = kvp.Key;
                             var oldVal = kvp.Value?.GetValue<string>() ?? string.Empty;
-                            var keyChanged = TryRewriteGearPath(oldKey, activeSwaps, out var newKey, out _);
-                            var valChanged = TryRewriteGearPath(oldVal, activeSwaps, out var newVal, out _);
+                            var keyChanged = TryRewriteGearPath(oldKey, activeSwaps, out var newKey, out _, out _);
+                            var valChanged = TryRewriteGearPath(oldVal, activeSwaps, out var newVal, out _, out _);
                             if (keyChanged || valChanged)
                                 updated.Add((oldKey, keyChanged ? newKey : oldKey, valChanged ? newVal : oldVal));
                         }
@@ -145,7 +184,7 @@ public sealed partial class ModSwapService
                         }
                     }
 
-                    // Rewrite Manipulations
+                    // Rewrite existing Manipulations
                     if (container["Manipulations"] is JsonArray manips)
                     {
                         foreach (var mNode in manips)
@@ -155,6 +194,17 @@ public sealed partial class ModSwapService
                                 manipsUpdated++;
                                 fileModified = true;
                             }
+                        }
+                    }
+
+                    // Ensure required Imc + Eqdp manipulations exist for every swapped item in this container
+                    if (swappedInContainer.Count > 0)
+                    {
+                        var added = EnsureRequiredManipulations(container, swappedInContainer);
+                        if (added > 0)
+                        {
+                            manipsUpdated += added;
+                            fileModified = true;
                         }
                     }
                 }
@@ -450,10 +500,12 @@ public sealed partial class ModSwapService
         string gamePath,
         IReadOnlyList<DetectedGearItem> swaps,
         out string rewritten,
-        out List<(string OldToken, string NewToken)> binaryTokens)
+        out List<(string OldToken, string NewToken)> binaryTokens,
+        out DetectedGearItem? matchedSwap)
     {
         rewritten = gamePath;
         binaryTokens = [];
+        matchedSwap = null;
         var normalized = gamePath.Replace('\\', '/');
 
         // Equipment / Accessory
@@ -470,6 +522,7 @@ public sealed partial class ModSwapService
             if (match?.TargetItem == null)
                 return false;
 
+            matchedSwap = match;
             var target = match.TargetItem;
             var oldPrefix = match.Slot.IsAccessory() ? "accessory" : "equipment";
             var newPrefix = target.Slot.IsAccessory() ? "accessory" : "equipment";
@@ -482,6 +535,10 @@ public sealed partial class ModSwapService
             var result = normalized;
             result = ReplaceCaseInsensitive(result, $"chara/{oldPrefix}/{oldCode}/", $"chara/{newPrefix}/{newCode}/");
             result = ReplaceCaseInsensitive(result, oldCode, newCode);
+
+            // Both "equipment" and "accessory" are 9 chars, so full prefix replacement is exact same length
+            if (!oldPrefix.Equals(newPrefix, StringComparison.OrdinalIgnoreCase))
+                binaryTokens.Add(($"chara/{oldPrefix}/{oldCode}", $"chara/{newPrefix}/{newCode}"));
             binaryTokens.Add((oldCode, newCode));
 
             // Cross-slot suffix replacement if slot changed
@@ -522,6 +579,7 @@ public sealed partial class ModSwapService
             if (match?.TargetItem == null)
                 return false;
 
+            matchedSwap = match;
             var target = match.TargetItem;
             var oldW = $"w{match.PrimaryId:D4}";
             var newW = $"w{target.PrimaryId:D4}";
@@ -586,9 +644,7 @@ public sealed partial class ModSwapService
             return true;
         }
 
-        if (type.Equals("Eqp", StringComparison.OrdinalIgnoreCase)
-            || type.Equals("Eqdp", StringComparison.OrdinalIgnoreCase)
-            || type.Equals("Est", StringComparison.OrdinalIgnoreCase))
+        if (type.Equals("Eqdp", StringComparison.OrdinalIgnoreCase))
         {
             var setId = (ushort)(manip["SetId"]?.GetValue<int>() ?? 0);
             var slotStr = manip["Slot"]?.GetValue<string>() ?? string.Empty;
@@ -596,6 +652,42 @@ public sealed partial class ModSwapService
 
             var match = swaps.FirstOrDefault(s => !s.Slot.IsWeapon() && s.PrimaryId == setId && s.Slot == slot);
             if (match?.TargetItem == null) return false;
+
+            // Shift the 2-bit Eqdp value from the old slot's bit offset to the target slot's bit offset!
+            var oldEntry = manip["Entry"]?.GetValue<int>() ?? 0;
+            var oldShift = match.Slot.ToEqdpBitShift();
+            var newShift = match.TargetItem.Slot.ToEqdpBitShift();
+            var twoBitVal = (oldEntry >> oldShift) & 3;
+
+            manip["SetId"] = (int)match.TargetItem.PrimaryId;
+            manip["Slot"] = match.TargetItem.Slot.ToPenumbraSlot();
+            manip["Entry"] = twoBitVal << newShift;
+            return true;
+        }
+
+        if (type.Equals("Eqp", StringComparison.OrdinalIgnoreCase))
+        {
+            var setId = (ushort)(manip["SetId"]?.GetValue<int>() ?? 0);
+            var slotStr = manip["Slot"]?.GetValue<string>() ?? string.Empty;
+            var slot = EquipSlotHelpers.FromPenumbraSlot(slotStr);
+
+            // Eqp bitmasks are slot-specific; only rewrite on same-slot armor swaps
+            var match = swaps.FirstOrDefault(s => s.Slot.IsArmor() && s.PrimaryId == setId && s.Slot == slot);
+            if (match?.TargetItem == null || match.TargetItem.Slot != match.Slot) return false;
+
+            manip["SetId"] = (int)match.TargetItem.PrimaryId;
+            return true;
+        }
+
+        if (type.Equals("Est", StringComparison.OrdinalIgnoreCase))
+        {
+            var setId = (ushort)(manip["SetId"]?.GetValue<int>() ?? 0);
+            var slotStr = manip["Slot"]?.GetValue<string>() ?? string.Empty;
+            var slot = EquipSlotHelpers.FromPenumbraSlot(slotStr);
+
+            var match = swaps.FirstOrDefault(s => !s.Slot.IsWeapon() && s.PrimaryId == setId && s.Slot == slot);
+            if (match?.TargetItem == null) return false;
+            if (match.TargetItem.Slot is not (EquipSlotKind.Head or EquipSlotKind.Body)) return false;
 
             manip["SetId"] = (int)match.TargetItem.PrimaryId;
             manip["Slot"] = match.TargetItem.Slot.ToPenumbraSlot();
@@ -606,13 +698,134 @@ public sealed partial class ModSwapService
         {
             var setId = (ushort)(manip["SetId"]?.GetValue<int>() ?? 0);
             var match = swaps.FirstOrDefault(s => s.Slot == EquipSlotKind.Head && s.PrimaryId == setId);
-            if (match?.TargetItem == null) return false;
+            if (match?.TargetItem == null || match.TargetItem.Slot != EquipSlotKind.Head) return false;
 
             manip["SetId"] = (int)match.TargetItem.PrimaryId;
             return true;
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Ensures each swapped item in this option container has a matching Imc entry (so the game loads
+    /// the target variant's material folder) and Eqdp entries matching the .mdl race codes present
+    /// (so FFXIV loads the modded model and falls back cleanly on cross-slot swaps).
+    /// </summary>
+    private static int EnsureRequiredManipulations(
+        JsonObject container,
+        Dictionary<DetectedGearItem, HashSet<string>> swappedInContainer)
+    {
+        var added = 0;
+        if (container["Manipulations"] is not JsonArray manips)
+        {
+            manips = new JsonArray();
+            container["Manipulations"] = manips;
+        }
+
+        foreach (var (swap, presentRaces) in swappedInContainer)
+        {
+            var target = swap.TargetItem;
+            if (target == null) continue;
+
+            // 1. Ensure Imc entry exists for (target.PrimaryId, target.Variant, target.Slot)
+            var targetSlotName = target.Slot.ToPenumbraSlot();
+            var targetObjType = target.Slot.IsWeapon() ? "Weapon" : target.Slot.IsAccessory() ? "Accessory" : "Equipment";
+
+            var hasImc = manips.Any(m =>
+            {
+                if (m is not JsonObject mo) return false;
+                if (!string.Equals(mo["Type"]?.GetValue<string>(), "Imc", StringComparison.OrdinalIgnoreCase)) return false;
+                var inner = mo["Manipulation"] as JsonObject ?? mo;
+                return inner["PrimaryId"]?.GetValue<int>() == target.PrimaryId
+                       && inner["Variant"]?.GetValue<int>() == target.Variant
+                       && (target.Slot.IsWeapon()
+                           ? inner["SecondaryId"]?.GetValue<int>() == target.SecondaryId
+                           : string.Equals(inner["EquipSlot"]?.GetValue<string>(), targetSlotName, StringComparison.OrdinalIgnoreCase));
+            });
+
+            if (!hasImc)
+            {
+                var imcInner = new JsonObject
+                {
+                    ["ObjectType"] = targetObjType,
+                    ["PrimaryId"] = (int)target.PrimaryId,
+                    ["Variant"] = (int)target.Variant,
+                };
+                if (target.Slot.IsWeapon())
+                    imcInner["SecondaryId"] = (int)target.SecondaryId;
+                else
+                    imcInner["EquipSlot"] = targetSlotName;
+
+                imcInner["Entry"] = new JsonObject
+                {
+                    ["MaterialId"] = (int)target.Variant,
+                    ["DecalId"] = 0,
+                    ["VfxId"] = 0,
+                    ["MaterialAnimationId"] = 0,
+                    ["AttributeMask"] = 1023,
+                    ["SoundId"] = 0,
+                };
+
+                manips.Add(new JsonObject
+                {
+                    ["Type"] = "Imc",
+                    ["Manipulation"] = imcInner,
+                });
+                added++;
+            }
+
+            // 2. For armor & accessories with .mdl files, ensure Eqdp matches the present race skeletons
+            if (!target.Slot.IsWeapon() && presentRaces.Count > 0)
+            {
+                var shift = target.Slot.ToEqdpBitShift();
+                var enableBits = 3 << shift;
+
+                foreach (var (code, gender, race) in RaceCodeTable)
+                {
+                    var hasModel = presentRaces.Contains(code);
+                    var desiredEntry = hasModel ? enableBits : 0;
+
+                    var existing = manips.OfType<JsonObject>().FirstOrDefault(mo =>
+                    {
+                        if (!string.Equals(mo["Type"]?.GetValue<string>(), "Eqdp", StringComparison.OrdinalIgnoreCase)) return false;
+                        var inner = mo["Manipulation"] as JsonObject ?? mo;
+                        return inner["SetId"]?.GetValue<int>() == target.PrimaryId
+                               && string.Equals(inner["Slot"]?.GetValue<string>(), targetSlotName, StringComparison.OrdinalIgnoreCase)
+                               && string.Equals(inner["Gender"]?.GetValue<string>(), gender, StringComparison.OrdinalIgnoreCase)
+                               && string.Equals(inner["Race"]?.GetValue<string>(), race, StringComparison.OrdinalIgnoreCase);
+                    });
+
+                    if (existing != null)
+                    {
+                        var inner = existing["Manipulation"] as JsonObject ?? existing;
+                        if (hasModel && (inner["Entry"]?.GetValue<int>() ?? 0) == 0)
+                        {
+                            inner["Entry"] = enableBits;
+                            added++;
+                        }
+                    }
+                    else
+                    {
+                        manips.Add(new JsonObject
+                        {
+                            ["Type"] = "Eqdp",
+                            ["Manipulation"] = new JsonObject
+                            {
+                                ["Gender"] = gender,
+                                ["Race"] = race,
+                                ["SetId"] = (int)target.PrimaryId,
+                                ["Slot"] = targetSlotName,
+                                ["Entry"] = desiredEntry,
+                            },
+                        });
+                        added++;
+                    }
+                }
+            }
+        }
+
+        return added;
     }
 
     private static bool TryRewriteAnimPath(
@@ -691,7 +904,9 @@ public sealed partial class ModSwapService
 
         if (name.Equals("meta.json", StringComparison.OrdinalIgnoreCase))
         {
-            if (rootNode["Default"] is JsonObject defObj)
+            if (rootNode["DefaultData"] is JsonObject defDataObj)
+                list.Add(defDataObj);
+            else if (rootNode["Default"] is JsonObject defObj)
                 list.Add(defObj);
             if (rootNode["Groups"] is JsonArray groups)
             {

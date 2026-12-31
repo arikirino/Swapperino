@@ -15,6 +15,6 @@
     "animation",
     "utility"
   ],
-  "Changelog": "v0.1.1\n- Fixed clicking 'Pick target item...' and 'Pick target emote...' not opening the picker popup.\n- Added a slot category sidebar inside the gear picker (Head, Body, Hands, Legs, Feet, Ears, Neck, Wrists, Rings, Weapons, All) so you can browse or cross-slot pick in one click.\n- Added All / Looping / One-shot filter pills inside the emote picker.",
+  "Changelog": "v0.1.2\n- Fixed Penumbra v4 DefaultData mods not being scanned or rewritten.\n- Fixed cross-slot gear and accessory swaps (e.g. Earring to Bracelet): properly bit-shifts Eqdp masks to the target slot, generates missing Imc variant entries so materials load, and sets Eqdp race fallbacks to match the mod's .mdl skeletons.",
   "IconUrl": null
 }

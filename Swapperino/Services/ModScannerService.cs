@@ -140,7 +140,9 @@ public sealed partial class ModScannerService
 
         if (fileVersion >= 4 && metaNode != null)
         {
-            if (metaNode["Default"] is JsonObject defObj)
+            if (metaNode["DefaultData"] is JsonObject defDataObj)
+                list.Add(("Default", defDataObj));
+            else if (metaNode["Default"] is JsonObject defObj)
                 list.Add(("Default", defObj));
 
             if (metaNode["Groups"] is JsonArray groups)
