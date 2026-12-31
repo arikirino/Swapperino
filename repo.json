@@ -3,7 +3,7 @@
     "Author": "ari",
     "Name": "Swapperino",
     "InternalName": "Swapperino",
-    "AssemblyVersion": "0.2.1.0",
+    "AssemblyVersion": "0.2.2.0",
     "Description": "Swap all the gear, accessories, weapons, or emotes in a Penumbra mod in one go. Lists every item the mod changes in one table, lets you fill slots from what you're wearing, and saves a copy so your original mod stays untouched.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/arikirino/Swapperino",
@@ -23,14 +23,14 @@
     "LoadPriority": 0,
     "IconUrl": "https://raw.githubusercontent.com/arikirino/Swapperino/main/assets/icon.png",
     "Punchline": "Swap all the gear or emotes in a Penumbra mod at once.",
-    "Changelog": "v0.2.1\n- Added Swapperino plugin icon.\n- Added structured .pap/TMLB renaming, default standing idle hit-reaction handling, race fallback resolution, Skip intro toggle, one-click Play preview, and optional sync-plugin nudge.",
+    "Changelog": "v0.2.2\n- Fixed a crash when a pose or emote icon has no HiRes texture.\n- Automatically separates emote/animation mods into the Emotes & Anims tab and keeps non-emote mods on Gear & Items.",
     "AcceptsFeedback": true,
     "IsHide": false,
     "IsTestingExclusive": false,
-    "LastUpdate": 1798741310,
+    "LastUpdate": 1798748435,
     "DownloadCount": 0,
-    "DownloadLinkInstall": "https://github.com/arikirino/Swapperino/releases/download/v0.2.1/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/arikirino/Swapperino/releases/download/v0.2.1/latest.zip",
-    "DownloadLinkTesting": "https://github.com/arikirino/Swapperino/releases/download/v0.2.1/latest.zip"
+    "DownloadLinkInstall": "https://github.com/arikirino/Swapperino/releases/download/v0.2.2/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/arikirino/Swapperino/releases/download/v0.2.2/latest.zip",
+    "DownloadLinkTesting": "https://github.com/arikirino/Swapperino/releases/download/v0.2.2/latest.zip"
   }
 ]
