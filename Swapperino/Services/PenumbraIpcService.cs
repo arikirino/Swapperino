@@ -54,7 +54,7 @@ public sealed class PenumbraIpcService
             if (string.IsNullOrWhiteSpace(ModDirectory) || !Directory.Exists(ModDirectory))
             {
                 IsAvailable = false;
-                StatusError = "Penumbra's mod folder isn't set yet. Set a root folder in Penumbra first.";
+                StatusError = "Set a mod folder in Penumbra first.";
                 return false;
             }
 
@@ -113,7 +113,7 @@ public sealed class PenumbraIpcService
         {
             var rc = addMod.InvokeFunc(modDirectoryName);
             if (rc == 0) return true;
-            error = $"Penumbra returned code {rc} when adding '{modDirectoryName}'.";
+            error = "Penumbra couldn't add the mod. Hit Rediscover Mods in Penumbra.";
             return false;
         }
         catch (Exception ex)
@@ -131,7 +131,7 @@ public sealed class PenumbraIpcService
         {
             var rc = reloadMod.InvokeFunc(modDirectoryName, modDisplayName);
             if (rc == 0) return true;
-            error = $"Penumbra returned code {rc} when reloading '{modDisplayName}'.";
+            error = "Couldn't reload the mod. Reload it in Penumbra.";
             return false;
         }
         catch (Exception ex)

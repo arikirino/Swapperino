@@ -1,22 +1,23 @@
 # Swapperino
 
-Easy batch gear, item, and emote animation swaps for Penumbra mods in Final Fantasy XIV.
+Swap all the gear, accessories, weapons, or emotes in a Penumbra mod at once.
 
-## Features
-- **Whole-mod batch gear swaps:** Lists every gear piece, accessory, and weapon a Penumbra mod touches in one table, so you can retarget an entire outfit set in a single click instead of swapping one item at a time.
-- **Emote and animation swaps:** Detects `.pap` and `.tmb` emote animations in a mod, groups them by emote, patches `.pap` animation headers automatically, and lets you retarget to any emote in the game.
-- **Equipped gear shortcuts:** Fill target slots directly from what your character is wearing, or pick from searchable game items with real icons.
-- **Safe by default:** Creates a clean swapped copy of the mod without touching the original, or edits in place with an automatic backup and one-click undo.
-- **Works with Penumbra 1.x:** Supports both Penumbra v4 (`meta.json`) and v3 (`default_mod.json` / `group_*.json`) mod formats, reloads mods automatically, and redraws your character on demand.
+## What it does
+- **Swap a whole mod at once:** Lists every gear piece, accessory, and weapon a mod touches in one table so you don't have to swap items one by one.
+- **Swap emotes and animations:** Groups a mod's animation files by emote so you can move them to another emote in a couple clicks.
+- **Use what you're wearing:** Fill target slots straight from your equipped gear, or browse by slot with real item icons.
+- **Safe by default:** Saves a swapped copy so your original mod stays untouched, or edits in place with a backup you can undo from History.
 
 ## Install in Dalamud
-Add the [Noirons](https://github.com/arikirino/Noirons) custom plugin repository in `/xlsettings` → **Experimental**:
+Add the [Noirons](https://github.com/arikirino/Noirons) plugin repo in `/xlsettings` -> **Experimental**:
 ```text
 https://raw.githubusercontent.com/arikirino/Noirons/main/repo.json
 ```
 Then open `/xlplugins` and install **Swapperino**.
 
 ## Commands
-- `/swap` or `/swapperino` — Toggle the Swapperino window.
-- `/swap gear` — Open directly to the Gear & Items tab.
-- `/swap emote` — Open directly to the Emotes & Anims tab.
+- `/swap` or `/swapperino`: Open or close Swapperino.
+- `/swap gear`: Open the Gear & Items tab.
+- `/swap emote`: Open the Emotes & Anims tab.
+- `/swap history`: Open History.
+- `/swap redraw`: Redraw your character.

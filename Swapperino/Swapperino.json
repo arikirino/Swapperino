@@ -2,8 +2,8 @@
   "Author": "ari",
   "Name": "Swapperino",
   "InternalName": "Swapperino",
-  "Punchline": "Easy batch gear and emote animation swaps for Penumbra mods.",
-  "Description": "Retarget an entire Penumbra mod's gear items, accessories, weapons, or emote animations in one click. Shows every changed item in one table, lets you pick targets by name or your equipped gear, and saves a clean copy without touching your original mod.",
+  "Punchline": "Swap all the gear or emotes in a Penumbra mod at once.",
+  "Description": "Swap all the gear, accessories, weapons, or emotes in a Penumbra mod in one go. Lists every item the mod changes in one table, lets you fill slots from what you're wearing, and saves a copy so your original mod stays untouched.",
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/arikirino/Swapperino",
   "Tags": [
@@ -15,6 +15,6 @@
     "animation",
     "utility"
   ],
-  "Changelog": "v0.1.2\n- Fixed Penumbra v4 DefaultData mods not being scanned or rewritten.\n- Fixed cross-slot gear and accessory swaps (e.g. Earring to Bracelet): properly bit-shifts Eqdp masks to the target slot, generates missing Imc variant entries so materials load, and sets Eqdp race fallbacks to match the mod's .mdl skeletons.",
+  "Changelog": "v0.1.3\n- Shorter, plainer UI text and tooltips across the plugin.",
   "IconUrl": null
 }

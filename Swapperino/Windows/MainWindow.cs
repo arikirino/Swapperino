@@ -260,7 +260,7 @@ public sealed class MainWindow : Window
         if (currentScan == null)
         {
             ImGui.Spacing();
-            ImGui.TextColored(Muted, "Pick a mod on the left to see every gear piece it changes.");
+            ImGui.TextColored(Muted, "Pick a mod on the left.");
             return;
         }
 
@@ -282,11 +282,11 @@ public sealed class MainWindow : Window
         if (currentScan.GearItems.Count == 0)
         {
             ImGui.Spacing();
-            ImGui.TextColored(Muted, "No gear, accessories, or weapons found in this mod.");
+            ImGui.TextColored(Muted, "No gear or weapons in this mod.");
             if (currentScan.AnimGroups.Count > 0)
             {
                 ImGui.TextColored(Blue, $"Found {currentScan.AnimGroups.Count} animation(s) instead.");
-                if (ImGui.Button("Switch to Emotes & Anims"))
+                if (ImGui.Button("Go to Emotes & Anims"))
                     currentTab = ActiveTab.Emotes;
             }
             return;
@@ -294,13 +294,13 @@ public sealed class MainWindow : Window
 
         // Quick actions row
         ImGui.Spacing();
-        if (ImGui.Button("Fill from Equipped"))
+        if (ImGui.Button("Use Equipped"))
             FillGearFromEquipped();
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Matches each slot to what you're wearing");
+            ImGui.SetTooltip("Fills each slot from what you're wearing");
 
         ImGui.SameLine();
-        if (ImGui.Button("Clear Targets"))
+        if (ImGui.Button("Clear"))
         {
             foreach (var item in currentScan.GearItems)
                 item.TargetItem = null;
@@ -345,7 +345,7 @@ public sealed class MainWindow : Window
                     if (ImGui.IsItemHovered())
                     {
                         var opts = row.OptionNames.Count > 0 ? string.Join(", ", row.OptionNames.Take(4)) : "Default";
-                        ImGui.SetTooltip($"{row.ModelCode}\n{row.FileCount} file(s), {row.ManipulationCount} meta edit(s)\nIn: {opts}");
+                        ImGui.SetTooltip($"{row.ModelCode}\nIn: {opts}");
                     }
 
                     // Col 2: Arrow
@@ -365,7 +365,7 @@ public sealed class MainWindow : Window
                         btnWidth = Math.Max(100f, ImGui.GetContentRegionAvail().X - clearWidth - 4f);
                     }
 
-                    var btnLabel = row.TargetItem != null ? row.TargetItem.Name : "Pick target item...";
+                    var btnLabel = row.TargetItem != null ? row.TargetItem.Name : "Pick item...";
                     if (ImGui.Button($"{btnLabel}##PickGear", new Vector2(btnWidth, 0)))
                     {
                         activeGearRow = row;
@@ -404,7 +404,7 @@ public sealed class MainWindow : Window
         if (currentScan == null)
         {
             ImGui.Spacing();
-            ImGui.TextColored(Muted, "Pick a mod on the left to see its emote and animation files.");
+            ImGui.TextColored(Muted, "Pick a mod on the left.");
             return;
         }
 
@@ -425,11 +425,11 @@ public sealed class MainWindow : Window
         if (currentScan.AnimGroups.Count == 0)
         {
             ImGui.Spacing();
-            ImGui.TextColored(Muted, "No .pap or .tmb animation files found in this mod.");
+            ImGui.TextColored(Muted, "No emotes or animations in this mod.");
             if (currentScan.GearItems.Count > 0)
             {
                 ImGui.TextColored(Blue, $"Found {currentScan.GearItems.Count} gear item(s) instead.");
-                if (ImGui.Button("Switch to Gear & Items"))
+                if (ImGui.Button("Go to Gear & Items"))
                     currentTab = ActiveTab.Gear;
             }
             return;
@@ -437,13 +437,13 @@ public sealed class MainWindow : Window
 
         ImGui.Spacing();
         var preferLoop = config.PreferLoopingEmotes;
-        if (ImGui.Checkbox("Filter to looping emotes for looping anims", ref preferLoop))
+        if (ImGui.Checkbox("Match looping emotes", ref preferLoop))
         {
             config.PreferLoopingEmotes = preferLoop;
             config.Save();
         }
         ImGui.SameLine();
-        if (ImGui.Button("Clear Targets"))
+        if (ImGui.Button("Clear"))
         {
             foreach (var a in currentScan.AnimGroups)
                 a.TargetEmote = null;
@@ -505,7 +505,7 @@ public sealed class MainWindow : Window
                     var btnWidth = Math.Max(110f, ImGui.GetContentRegionAvail().X - clearWidth - 4f);
                     var btnLabel = row.TargetEmote != null
                         ? (string.IsNullOrEmpty(row.TargetEmote.SlashCommand) ? row.TargetEmote.Name : $"{row.TargetEmote.Name} ({row.TargetEmote.SlashCommand})")
-                        : "Pick target emote...";
+                        : "Pick emote...";
 
                     if (ImGui.Button($"{btnLabel}##PickEmote", new Vector2(btnWidth, 0)))
                     {
@@ -588,7 +588,7 @@ public sealed class MainWindow : Window
         {
             var label = selectedCount > 0
                 ? $"Swap {selectedCount} {noun}{(selectedCount == 1 ? "" : "s")}"
-                : $"Pick a target {noun} first";
+                : $"Pick {(noun == "item" ? "an item" : "an emote")} first";
             if (ImGui.Button(label, new Vector2(170f, 0)))
                 onApply();
         }
@@ -677,7 +677,7 @@ public sealed class MainWindow : Window
                 focusPickerSearch = false;
             }
             ImGui.SetNextItemWidth(-1);
-            ImGui.InputTextWithHint("##GearPickerSearch", "Type an item name or ID...", ref pickerSearch, 128);
+            ImGui.InputTextWithHint("##GearPickerSearch", "Search items...", ref pickerSearch, 128);
 
             var query = pickerSearch.Trim().ToLowerInvariant();
             if (query != lastPickerQuery || activeSlot != lastPickerSlot)
@@ -754,7 +754,7 @@ public sealed class MainWindow : Window
             focusPickerSearch = false;
         }
         ImGui.SetNextItemWidth(-1);
-        ImGui.InputTextWithHint("##EmotePickerSearch", "Type an emote name or /command...", ref pickerSearch, 128);
+        ImGui.InputTextWithHint("##EmotePickerSearch", "Search emotes...", ref pickerSearch, 128);
 
         var query = pickerSearch.Trim().ToLowerInvariant();
         if (query != lastPickerQuery || pickerEmoteFilter != lastPickerEmoteFilter)
@@ -813,7 +813,7 @@ public sealed class MainWindow : Window
         ImGui.Spacing();
         if (config.History.Count == 0)
         {
-            ImGui.TextColored(Muted, "No swaps yet. Your recent swaps and undo backups will show up here.");
+            ImGui.TextColored(Muted, "No swaps yet.");
             return;
         }
 
@@ -897,9 +897,7 @@ public sealed class MainWindow : Window
         var active = currentScan.GearItems.Where(g => g.TargetItem != null).ToList();
         var res = swapper.ApplyGearSwaps(currentScan, active, createCopy, copyNameInput, config.AutoRedrawAfterSwap);
 
-        statusMessage = res.Success
-            ? $"{res.Message} ({res.PathsRewritten} paths, {res.ManipulationsUpdated} meta edits, {res.BinaryFilesPatched} files patched)"
-            : res.Message;
+        statusMessage = res.Message;
         statusIsError = !res.Success;
         statusModDir = res.TargetModDir;
         statusWarnings = res.Warnings;
@@ -928,9 +926,7 @@ public sealed class MainWindow : Window
         var active = currentScan.AnimGroups.Where(a => a.TargetEmote != null).ToList();
         var res = swapper.ApplyAnimSwaps(currentScan, active, createCopy, copyNameInput, config.AutoRedrawAfterSwap);
 
-        statusMessage = res.Success
-            ? $"{res.Message} ({res.PathsRewritten} paths, {res.BinaryFilesPatched} .pap patched)"
-            : res.Message;
+        statusMessage = res.Message;
         statusIsError = !res.Success;
         statusModDir = res.TargetModDir;
         statusWarnings = res.Warnings;

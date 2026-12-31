@@ -51,7 +51,7 @@ public sealed partial class ModScannerService
 
         if (!Directory.Exists(mod.FullPath))
         {
-            result.ErrorMessage = "Mod folder not found on disk.";
+            result.ErrorMessage = "Can't find this mod folder.";
             return result;
         }
 
@@ -60,7 +60,7 @@ public sealed partial class ModScannerService
             var metaPath = Path.Combine(mod.FullPath, "meta.json");
             if (!File.Exists(metaPath))
             {
-                result.ErrorMessage = "No meta.json found in this mod folder.";
+                result.ErrorMessage = "This mod is missing its meta.json.";
                 return result;
             }
 
