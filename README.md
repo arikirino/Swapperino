@@ -9,11 +9,18 @@ Swap all the gear, accessories, weapons, or emotes in a Penumbra mod at once.
 - **Safe by default:** Saves a swapped copy so your original mod stays untouched, or edits in place with a backup you can undo from History.
 
 ## Install in Dalamud
-Add the [Noirons](https://github.com/arikirino/Noirons) plugin repo in `/xlsettings` -> **Experimental**:
-```text
-https://raw.githubusercontent.com/arikirino/Noirons/main/repo.json
-```
-Then open `/xlplugins` and install **Swapperino**.
+Open `/xlsettings` -> **Experimental** -> **Custom Plugin Repositories** and add either:
+
+- **Swapperino only:**
+  ```text
+  https://raw.githubusercontent.com/arikirino/Swapperino/main/repo.json
+  ```
+- **Noirons (all of ari's plugins in one):**
+  ```text
+  https://raw.githubusercontent.com/arikirino/Noirons/main/repo.json
+  ```
+
+Click **+**, save, then open `/xlplugins` and install **Swapperino**.
 
 ## Commands
 - `/swap` or `/swapperino`: Open or close Swapperino.
