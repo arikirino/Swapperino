@@ -15,6 +15,6 @@
     "animation",
     "utility"
   ],
-  "Changelog": "v0.1.0\n- Initial release: batch gear, accessory, and weapon swaps across an entire Penumbra mod in one go.\n- Emote and animation swapper with automatic .pap header patching and looping filter.\n- Safe copy-to-new-mod default plus in-place editing with automatic backup and one-click revert.",
+  "Changelog": "v0.1.1\n- Fixed clicking 'Pick target item...' and 'Pick target emote...' not opening the picker popup.\n- Added a slot category sidebar inside the gear picker (Head, Body, Hands, Legs, Feet, Ears, Neck, Wrists, Rings, Weapons, All) so you can browse or cross-slot pick in one click.\n- Added All / Looping / One-shot filter pills inside the emote picker.",
   "IconUrl": null
 }

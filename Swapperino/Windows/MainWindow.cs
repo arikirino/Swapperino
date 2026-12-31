@@ -49,14 +49,34 @@ public sealed class MainWindow : Window
     // Item / Emote picker popup state
     private string pickerSearch = string.Empty;
     private bool focusPickerSearch;
+    private bool openGearPickerPopup;
+    private bool openEmotePickerPopup;
+    private EquipSlotKind pickerSlotCategory = EquipSlotKind.Unknown;
+    private int pickerEmoteFilter; // 0 = All, 1 = Looping, 2 = One-shot
     private DetectedGearItem? activeGearRow;
     private DetectedAnimGroup? activeAnimRow;
     private List<GameItemEntry> filteredPickerItems = [];
     private List<GameEmoteEntry> filteredPickerEmotes = [];
     private string lastPickerQuery = "\0";
     private EquipSlotKind lastPickerSlot = EquipSlotKind.Unknown;
-    private bool lastPickerCrossSlot;
-    private bool lastPickerLoopOnly;
+    private int lastPickerEmoteFilter = -1;
+
+    private static readonly (EquipSlotKind Slot, string Label, bool SeparatorAfter)[] SlotCategories =
+    [
+        (EquipSlotKind.Unknown, "All Items", true),
+        (EquipSlotKind.Head, "Head", false),
+        (EquipSlotKind.Body, "Body", false),
+        (EquipSlotKind.Hands, "Hands", false),
+        (EquipSlotKind.Legs, "Legs", false),
+        (EquipSlotKind.Feet, "Feet", true),
+        (EquipSlotKind.Ears, "Ears", false),
+        (EquipSlotKind.Neck, "Neck", false),
+        (EquipSlotKind.Wrists, "Wrists", false),
+        (EquipSlotKind.RFinger, "Right Ring", false),
+        (EquipSlotKind.LFinger, "Left Ring", true),
+        (EquipSlotKind.MainHand, "Main Hand", false),
+        (EquipSlotKind.OffHand, "Off Hand", false),
+    ];
 
     // Status banner
     private string statusMessage = string.Empty;
@@ -286,16 +306,6 @@ public sealed class MainWindow : Window
                 item.TargetItem = null;
         }
 
-        ImGui.SameLine();
-        var crossSlot = config.AllowCrossSlotSwaps;
-        if (ImGui.Checkbox("Allow cross-slot", ref crossSlot))
-        {
-            config.AllowCrossSlotSwaps = crossSlot;
-            config.Save();
-        }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Lets you swap between different gear slots");
-
         ImGui.Spacing();
 
         // Reserve space for footer
@@ -359,10 +369,11 @@ public sealed class MainWindow : Window
                     if (ImGui.Button($"{btnLabel}##PickGear", new Vector2(btnWidth, 0)))
                     {
                         activeGearRow = row;
+                        pickerSlotCategory = row.Slot;
                         pickerSearch = string.Empty;
                         lastPickerQuery = "\0";
                         focusPickerSearch = true;
-                        ImGui.OpenPopup("##GearItemPickerPopup");
+                        openGearPickerPopup = true;
                     }
 
                     if (row.TargetItem != null)
@@ -375,6 +386,11 @@ public sealed class MainWindow : Window
             }
         }
 
+        if (openGearPickerPopup)
+        {
+            openGearPickerPopup = false;
+            ImGui.OpenPopup("##GearItemPickerPopup");
+        }
         DrawGearPickerPopup();
         ImGui.Separator();
         DrawSwapFooter(
@@ -494,10 +510,12 @@ public sealed class MainWindow : Window
                     if (ImGui.Button($"{btnLabel}##PickEmote", new Vector2(btnWidth, 0)))
                     {
                         activeAnimRow = row;
+                        pickerEmoteFilter = (config.PreferLoopingEmotes && row.IsLooping) ? 1 : 0;
                         pickerSearch = string.Empty;
                         lastPickerQuery = "\0";
+                        lastPickerEmoteFilter = -1;
                         focusPickerSearch = true;
-                        ImGui.OpenPopup("##EmotePickerPopup");
+                        openEmotePickerPopup = true;
                     }
 
                     if (row.TargetEmote != null)
@@ -510,6 +528,11 @@ public sealed class MainWindow : Window
             }
         }
 
+        if (openEmotePickerPopup)
+        {
+            openEmotePickerPopup = false;
+            ImGui.OpenPopup("##EmotePickerPopup");
+        }
         DrawEmotePickerPopup();
         ImGui.Separator();
         DrawSwapFooter(
@@ -588,90 +611,142 @@ public sealed class MainWindow : Window
 
     private void DrawGearPickerPopup()
     {
-        ImGui.SetNextWindowSize(new Vector2(420, 420), ImGuiCond.Appearing);
+        ImGui.SetNextWindowSize(new Vector2(580, 460), ImGuiCond.Appearing);
         using var popup = ImRaii.Popup("##GearItemPickerPopup");
         if (!popup || activeGearRow == null) return;
 
-        var slot = activeGearRow.Slot;
-        ImGui.TextColored(Muted, config.AllowCrossSlotSwaps ? "Pick any gear item" : $"Pick a {slot.ToDisplayName()} item");
-
-        // Equipped shortcut
-        var equipped = gameData.GetCurrentlyEquippedItems();
-        if (equipped.TryGetValue(slot, out var worn))
+        // Left: slot category list
+        using (var catCol = ImRaii.Child("##GearCatCol", new Vector2(130, 430), true))
         {
-            ImGui.SameLine();
-            if (ImGui.SmallButton($"Use equipped ({worn.Name})"))
+            if (catCol)
             {
-                activeGearRow.TargetItem = worn;
-                ImGui.CloseCurrentPopup();
-                return;
-            }
-        }
-
-        if (focusPickerSearch)
-        {
-            ImGui.SetKeyboardFocusHere();
-            focusPickerSearch = false;
-        }
-        ImGui.SetNextItemWidth(-1);
-        ImGui.InputTextWithHint("##GearPickerSearch", "Type an item name or ID...", ref pickerSearch, 128);
-
-        var query = pickerSearch.Trim().ToLowerInvariant();
-        if (query != lastPickerQuery || slot != lastPickerSlot || config.AllowCrossSlotSwaps != lastPickerCrossSlot)
-        {
-            lastPickerQuery = query;
-            lastPickerSlot = slot;
-            lastPickerCrossSlot = config.AllowCrossSlotSwaps;
-
-            var pool = config.AllowCrossSlotSwaps ? gameData.AllItems : gameData.GetItemsForSlot(slot);
-            if (string.IsNullOrEmpty(query))
-            {
-                filteredPickerItems = pool.ToList();
-            }
-            else
-            {
-                var parts = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                filteredPickerItems = pool.Where(item =>
-                    parts.All(p => item.SearchKey.Contains(p, StringComparison.Ordinal))).ToList();
-            }
-        }
-
-        ImGui.Separator();
-
-        using var child = ImRaii.Child("##GearPickerList", new Vector2(0, 320), false);
-        if (!child) return;
-
-        var clipper = new ImGuiListClipper();
-        clipper.Begin(filteredPickerItems.Count, 26f);
-        while (clipper.Step())
-        {
-            for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
-            {
-                var item = filteredPickerItems[i];
-                using var id = ImRaii.PushId((int)item.RowId);
-                DrawGameIcon(item.IconId, 20f);
-                ImGui.SameLine(0, 6f);
-                var label = config.AllowCrossSlotSwaps
-                    ? $"{item.Name}  [{item.Slot.ToDisplayName()}]"
-                    : item.Name;
-                if (ImGui.Selectable(label, false, ImGuiSelectableFlags.None, new Vector2(0, 22f)))
+                ImGui.TextColored(Muted, "Category");
+                ImGui.Separator();
+                foreach (var (slot, label, sepAfter) in SlotCategories)
                 {
-                    activeGearRow.TargetItem = item;
-                    ImGui.CloseCurrentPopup();
+                    var selected = pickerSlotCategory == slot;
+                    var isOriginalSlot = slot == activeGearRow.Slot && slot != EquipSlotKind.Unknown;
+                    if (isOriginalSlot && !selected)
+                        ImGui.PushStyleColor(ImGuiCol.Text, Amber);
+
+                    if (ImGui.Selectable($"{label}##Cat{(int)slot}", selected))
+                    {
+                        pickerSlotCategory = slot;
+                        lastPickerQuery = "\0";
+                    }
+
+                    if (isOriginalSlot && !selected)
+                        ImGui.PopStyleColor();
+
+                    if (sepAfter)
+                        ImGui.Separator();
                 }
             }
         }
-        clipper.End();
+
+        ImGui.SameLine();
+
+        // Right: search + equipped shortcut + item list
+        using (var listCol = ImRaii.Child("##GearListCol", new Vector2(0, 430), false))
+        {
+            if (!listCol) return;
+
+            var activeSlot = pickerSlotCategory;
+            var heading = activeSlot == EquipSlotKind.Unknown
+                ? "All items"
+                : $"{activeSlot.ToDisplayName()} items";
+            ImGui.TextColored(Muted, heading);
+
+            // Equipped shortcut for the selected category (or original slot when viewing All)
+            var shortcutSlot = activeSlot != EquipSlotKind.Unknown ? activeSlot : activeGearRow.Slot;
+            var equipped = gameData.GetCurrentlyEquippedItems();
+            if (equipped.TryGetValue(shortcutSlot, out var worn))
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"Use equipped ({worn.Name})"))
+                {
+                    activeGearRow.TargetItem = worn;
+                    ImGui.CloseCurrentPopup();
+                    return;
+                }
+            }
+
+            if (focusPickerSearch)
+            {
+                ImGui.SetKeyboardFocusHere();
+                focusPickerSearch = false;
+            }
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputTextWithHint("##GearPickerSearch", "Type an item name or ID...", ref pickerSearch, 128);
+
+            var query = pickerSearch.Trim().ToLowerInvariant();
+            if (query != lastPickerQuery || activeSlot != lastPickerSlot)
+            {
+                lastPickerQuery = query;
+                lastPickerSlot = activeSlot;
+
+                var pool = activeSlot == EquipSlotKind.Unknown
+                    ? gameData.AllItems
+                    : gameData.GetItemsForSlot(activeSlot);
+                if (string.IsNullOrEmpty(query))
+                {
+                    filteredPickerItems = pool.ToList();
+                }
+                else
+                {
+                    var parts = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    filteredPickerItems = pool.Where(item =>
+                        parts.All(p => item.SearchKey.Contains(p, StringComparison.Ordinal))).ToList();
+                }
+            }
+
+            ImGui.Separator();
+
+            using var child = ImRaii.Child("##GearPickerList", new Vector2(0, 0), false);
+            if (!child) return;
+
+            if (filteredPickerItems.Count == 0)
+            {
+                ImGui.TextColored(Muted, "No matching items.");
+                return;
+            }
+
+            var clipper = new ImGuiListClipper();
+            clipper.Begin(filteredPickerItems.Count, 26f);
+            while (clipper.Step())
+            {
+                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                {
+                    var item = filteredPickerItems[i];
+                    using var id = ImRaii.PushId((int)item.RowId);
+                    DrawGameIcon(item.IconId, 20f);
+                    ImGui.SameLine(0, 6f);
+                    var label = activeSlot == EquipSlotKind.Unknown
+                        ? $"{item.Name}  [{item.Slot.ToDisplayName()}]"
+                        : item.Name;
+                    if (ImGui.Selectable(label, false, ImGuiSelectableFlags.None, new Vector2(0, 22f)))
+                    {
+                        activeGearRow.TargetItem = item;
+                        ImGui.CloseCurrentPopup();
+                    }
+                }
+            }
+            clipper.End();
+        }
     }
 
     private void DrawEmotePickerPopup()
     {
-        ImGui.SetNextWindowSize(new Vector2(420, 420), ImGuiCond.Appearing);
+        ImGui.SetNextWindowSize(new Vector2(440, 440), ImGuiCond.Appearing);
         using var popup = ImRaii.Popup("##EmotePickerPopup");
         if (!popup || activeAnimRow == null) return;
 
-        var loopOnly = config.PreferLoopingEmotes && activeAnimRow.IsLooping;
-        ImGui.TextColored(Muted, loopOnly ? "Pick a looping emote" : "Pick any emote");
+        // Filter pills
+        if (ImGui.RadioButton("All##EmoteAll", pickerEmoteFilter == 0)) pickerEmoteFilter = 0;
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Looping##EmoteLoop", pickerEmoteFilter == 1)) pickerEmoteFilter = 1;
+        ImGui.SameLine();
+        if (ImGui.RadioButton("One-shot##EmoteOnce", pickerEmoteFilter == 2)) pickerEmoteFilter = 2;
 
         if (focusPickerSearch)
         {
@@ -682,12 +757,17 @@ public sealed class MainWindow : Window
         ImGui.InputTextWithHint("##EmotePickerSearch", "Type an emote name or /command...", ref pickerSearch, 128);
 
         var query = pickerSearch.Trim().ToLowerInvariant();
-        if (query != lastPickerQuery || loopOnly != lastPickerLoopOnly)
+        if (query != lastPickerQuery || pickerEmoteFilter != lastPickerEmoteFilter)
         {
             lastPickerQuery = query;
-            lastPickerLoopOnly = loopOnly;
+            lastPickerEmoteFilter = pickerEmoteFilter;
 
-            var pool = loopOnly ? gameData.AllEmotes.Where(e => e.IsLooping) : gameData.AllEmotes;
+            IEnumerable<GameEmoteEntry> pool = pickerEmoteFilter switch
+            {
+                1 => gameData.AllEmotes.Where(e => e.IsLooping),
+                2 => gameData.AllEmotes.Where(e => !e.IsLooping),
+                _ => gameData.AllEmotes,
+            };
             if (string.IsNullOrEmpty(query))
             {
                 filteredPickerEmotes = pool.ToList();
