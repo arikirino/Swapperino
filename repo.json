@@ -3,7 +3,7 @@
     "Author": "ari",
     "Name": "Swapperino",
     "InternalName": "Swapperino",
-    "AssemblyVersion": "0.1.1.0",
+    "AssemblyVersion": "0.1.2.0",
     "Description": "Retarget an entire Penumbra mod's gear items, accessories, weapons, or emote animations in one click. Shows every changed item in one table, lets you pick targets by name or your equipped gear, and saves a clean copy without touching your original mod.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/arikirino/Swapperino",
@@ -23,14 +23,14 @@
     "LoadPriority": 0,
     "IconUrl": null,
     "Punchline": "Easy batch gear and emote animation swaps for Penumbra mods.",
-    "Changelog": "v0.1.1\n- Fixed clicking 'Pick target item...' and 'Pick target emote...' not opening the picker popup.\n- Added a slot category sidebar inside the gear picker (Head, Body, Hands, Legs, Feet, Ears, Neck, Wrists, Rings, Weapons, All) so you can browse or cross-slot pick in one click.\n- Added All / Looping / One-shot filter pills inside the emote picker.",
+    "Changelog": "v0.1.2\n- Fixed Penumbra v4 DefaultData mods not being scanned or rewritten.\n- Fixed cross-slot gear and accessory swaps (e.g. Earring to Bracelet): properly bit-shifts Eqdp masks to the target slot, generates missing Imc variant entries so materials load, and sets Eqdp race fallbacks to match the mod's .mdl skeletons.",
     "AcceptsFeedback": true,
     "IsHide": false,
     "IsTestingExclusive": false,
-    "LastUpdate": 1798729929,
+    "LastUpdate": 1798730335,
     "DownloadCount": 0,
-    "DownloadLinkInstall": "https://github.com/arikirino/Swapperino/releases/download/v0.1.1/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/arikirino/Swapperino/releases/download/v0.1.1/latest.zip",
-    "DownloadLinkTesting": "https://github.com/arikirino/Swapperino/releases/download/v0.1.1/latest.zip"
+    "DownloadLinkInstall": "https://github.com/arikirino/Swapperino/releases/download/v0.1.2/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/arikirino/Swapperino/releases/download/v0.1.2/latest.zip",
+    "DownloadLinkTesting": "https://github.com/arikirino/Swapperino/releases/download/v0.1.2/latest.zip"
   }
 ]
