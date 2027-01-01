@@ -17,6 +17,7 @@ public sealed class MainWindow : Window
         Gear,
         Emotes,
         History,
+        Settings,
     }
 
     // Same clean palette as Babel
@@ -25,6 +26,8 @@ public sealed class MainWindow : Window
     private static readonly Vector4 Red = new(0.95f, 0.45f, 0.45f, 1f);
     private static readonly Vector4 Blue = new(0.58f, 0.80f, 0.98f, 1f);
     private static readonly Vector4 Muted = new(0.62f, 0.62f, 0.68f, 1f);
+    private static readonly Vector4 GreyedOut = new(0.46f, 0.46f, 0.50f, 1f);
+    private static readonly Vector4 GreyedOutIconTint = new(0.55f, 0.55f, 0.55f, 0.55f);
     private static readonly Vector4 PrimaryBtn = new(0.30f, 0.24f, 0.52f, 0.95f);
     private static readonly Vector4 PrimaryBtnHover = new(0.38f, 0.31f, 0.64f, 1.0f);
     private static readonly Vector4 DangerBtn = new(0.55f, 0.20f, 0.20f, 0.85f);
@@ -41,6 +44,7 @@ public sealed class MainWindow : Window
     private List<ModSummary> mods = [];
     private int classifyGeneration;
     private volatile bool isClassifyingMods;
+    private volatile ModUsageIndex modUsageIndex = ModUsageIndex.Empty;
     private string modSearch = string.Empty;
     private string selectedModDir = string.Empty;
     private ModScanResult? currentScan;
@@ -170,19 +174,23 @@ public sealed class MainWindow : Window
         isClassifyingMods = true;
         _ = Task.Run(() =>
         {
+            var builder = new ModUsageIndex.Builder();
             foreach (var mod in fresh)
             {
                 if (gen != classifyGeneration)
                     return;
 
-                var (hasGear, hasAnims) = ModScannerService.QuickClassifyMod(mod.FullPath);
+                var (hasGear, hasAnims) = scanner.IndexMod(mod, builder);
                 mod.HasGear = hasGear;
                 mod.HasAnims = hasAnims;
                 mod.IsClassified = true;
             }
 
             if (gen == classifyGeneration)
+            {
+                modUsageIndex = builder.Build();
                 isClassifyingMods = false;
+            }
         });
 
         if (!string.IsNullOrEmpty(selectedModDir))
@@ -214,6 +222,12 @@ public sealed class MainWindow : Window
     {
         DrawTopBar();
         ImGui.Separator();
+
+        if (currentTab == ActiveTab.Settings)
+        {
+            DrawSettingsTab();
+            return;
+        }
 
         if (!penumbra.IsAvailable)
         {
@@ -256,6 +270,8 @@ public sealed class MainWindow : Window
         DrawTabButton("Emotes & Anims", ActiveTab.Emotes);
         ImGui.SameLine();
         DrawTabButton($"History ({config.History.Count})", ActiveTab.History);
+        ImGui.SameLine();
+        DrawTabButton("Settings", ActiveTab.Settings);
 
         var rightBtnWidth = 175f;
         var cursorX = ImGui.GetWindowContentRegionMax().X - rightBtnWidth;
@@ -774,6 +790,8 @@ public sealed class MainWindow : Window
             if (!listCol) return;
 
             var activeSlot = pickerSlotCategory;
+            var usage = modUsageIndex;
+            var highlightMode = config.UsedItemHighlight;
             var heading = activeSlot == EquipSlotKind.Unknown
                 ? "All items"
                 : $"{activeSlot.ToDisplayName()} items";
@@ -784,13 +802,21 @@ public sealed class MainWindow : Window
             var equipped = gameData.GetCurrentlyEquippedItems();
             if (equipped.TryGetValue(shortcutSlot, out var worn))
             {
+                var wornUsed = highlightMode != UsedItemHighlightMode.Off
+                    && usage.HasOtherModUsing(worn, selectedModDir);
+
                 ImGui.SameLine();
+                using var wornCol = wornUsed
+                    ? ImRaii.PushColor(ImGuiCol.Text, highlightMode == UsedItemHighlightMode.Red ? Red : GreyedOut)
+                    : null;
                 if (ImGui.SmallButton($"Use equipped ({worn.Name})"))
                 {
                     activeGearRow.TargetItem = worn;
                     ImGui.CloseCurrentPopup();
                     return;
                 }
+                if (wornUsed && ImGui.IsItemHovered())
+                    DrawUsedByTooltip(usage.GetOtherModsUsing(worn, selectedModDir));
             }
 
             if (focusPickerSearch)
@@ -840,9 +866,16 @@ public sealed class MainWindow : Window
                 for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                 {
                     var item = filteredPickerItems[i];
+                    var isUsed = highlightMode != UsedItemHighlightMode.Off
+                        && usage.HasOtherModUsing(item, selectedModDir);
+
                     using var id = ImRaii.PushId((int)item.RowId);
-                    DrawGameIcon(item.IconId, 20f);
+                    DrawGameIcon(item.IconId, 20f, isUsed && highlightMode == UsedItemHighlightMode.GreyOut ? GreyedOutIconTint : null);
                     ImGui.SameLine(0, 6f);
+
+                    using var textCol = isUsed
+                        ? ImRaii.PushColor(ImGuiCol.Text, highlightMode == UsedItemHighlightMode.Red ? Red : GreyedOut)
+                        : null;
                     var label = activeSlot == EquipSlotKind.Unknown
                         ? $"{item.Name}  [{item.Slot.ToDisplayName()}]"
                         : item.Name;
@@ -851,6 +884,8 @@ public sealed class MainWindow : Window
                         activeGearRow.TargetItem = item;
                         ImGui.CloseCurrentPopup();
                     }
+                    if (isUsed && ImGui.IsItemHovered())
+                        DrawUsedByTooltip(usage.GetOtherModsUsing(item, selectedModDir));
                 }
             }
             clipper.End();
@@ -910,6 +945,8 @@ public sealed class MainWindow : Window
         using var child = ImRaii.Child("##EmotePickerList", new Vector2(0, 320), false);
         if (!child) return;
 
+        var usage = modUsageIndex;
+        var highlightMode = config.UsedItemHighlight;
         var clipper = new ImGuiListClipper();
         clipper.Begin(filteredPickerEmotes.Count, 26f);
         while (clipper.Step())
@@ -917,9 +954,16 @@ public sealed class MainWindow : Window
             for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
             {
                 var emote = filteredPickerEmotes[i];
+                var isUsed = highlightMode != UsedItemHighlightMode.Off
+                    && usage.HasOtherModUsing(emote, selectedModDir);
+
                 using var id = ImRaii.PushId((int)emote.RowId);
-                DrawGameIcon(emote.IconId, 20f);
+                DrawGameIcon(emote.IconId, 20f, isUsed && highlightMode == UsedItemHighlightMode.GreyOut ? GreyedOutIconTint : null);
                 ImGui.SameLine(0, 6f);
+
+                using var textCol = isUsed
+                    ? ImRaii.PushColor(ImGuiCol.Text, highlightMode == UsedItemHighlightMode.Red ? Red : GreyedOut)
+                    : null;
                 var label = emote.IsPose || string.IsNullOrEmpty(emote.SlashCommand)
                     ? emote.Name
                     : $"{emote.Name}  ({emote.SlashCommand})";
@@ -930,6 +974,8 @@ public sealed class MainWindow : Window
                         activeAnimRow.SkipIntro = false;
                     ImGui.CloseCurrentPopup();
                 }
+                if (isUsed && ImGui.IsItemHovered())
+                    DrawUsedByTooltip(usage.GetOtherModsUsing(emote, selectedModDir));
             }
         }
         clipper.End();
@@ -991,9 +1037,84 @@ public sealed class MainWindow : Window
                     statusIsError = !ok;
                     statusModDir = entry.TargetModDir;
                     statusWarnings = [];
+                    if (ok)
+                        RefreshModList();
                 }
             }
         }
+    }
+
+    private void DrawSettingsTab()
+    {
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Items used by other mods");
+        ImGui.TextColored(Muted, "Marks items and emotes already changed by other Penumbra mods when picking a swap target.");
+        ImGui.Spacing();
+
+        var mode = config.UsedItemHighlight;
+        if (ImGui.RadioButton("Highlight in red", mode == UsedItemHighlightMode.Red))
+        {
+            config.UsedItemHighlight = UsedItemHighlightMode.Red;
+            config.Save();
+        }
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Grey out", mode == UsedItemHighlightMode.GreyOut))
+        {
+            config.UsedItemHighlight = UsedItemHighlightMode.GreyOut;
+            config.Save();
+        }
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Off", mode == UsedItemHighlightMode.Off))
+        {
+            config.UsedItemHighlight = UsedItemHighlightMode.Off;
+            config.Save();
+        }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        ImGui.TextUnformatted("Swap defaults");
+        ImGui.Spacing();
+
+        var copyByDefault = config.CreateCopyByDefault;
+        if (ImGui.Checkbox("Save as new mod by default", ref copyByDefault))
+        {
+            config.CreateCopyByDefault = copyByDefault;
+            createCopy = copyByDefault;
+            config.Save();
+        }
+
+        var autoRedraw = config.AutoRedrawAfterSwap;
+        if (ImGui.Checkbox("Redraw me after swap", ref autoRedraw))
+        {
+            config.AutoRedrawAfterSwap = autoRedraw;
+            config.Save();
+        }
+
+        var notifySync = config.NotifySyncPlugins;
+        if (ImGui.Checkbox("Notify sync plugins after edit", ref notifySync))
+        {
+            config.NotifySyncPlugins = notifySync;
+            config.Save();
+        }
+
+        var preferLoop = config.PreferLoopingEmotes;
+        if (ImGui.Checkbox("Match looping emotes", ref preferLoop))
+        {
+            config.PreferLoopingEmotes = preferLoop;
+            config.Save();
+        }
+    }
+
+    private static void DrawUsedByTooltip(List<string> otherMods)
+    {
+        if (otherMods.Count == 0)
+            return;
+
+        var previewList = string.Join("\n", otherMods.Take(6).Select(m => $"  {m}"));
+        var extra = otherMods.Count > 6 ? $"\n  +{otherMods.Count - 6} more" : string.Empty;
+        ImGui.SetTooltip($"Used by {otherMods.Count} other mod{(otherMods.Count == 1 ? "" : "s")}:\n{previewList}{extra}");
     }
 
     private void FillGearFromEquipped()
@@ -1091,7 +1212,7 @@ public sealed class MainWindow : Window
         }
     }
 
-    private void DrawGameIcon(uint iconId, float size)
+    private void DrawGameIcon(uint iconId, float size, Vector4? tint = null)
     {
         if (iconId == 0 || missingIcons.Contains(iconId))
         {
@@ -1107,7 +1228,10 @@ public sealed class MainWindow : Window
                 var tex = shared.GetWrapOrDefault();
                 if (tex != null)
                 {
-                    ImGui.Image(tex.Handle, new Vector2(size, size));
+                    if (tint.HasValue)
+                        ImGui.Image(tex.Handle, new Vector2(size, size), Vector2.Zero, Vector2.One, tint.Value);
+                    else
+                        ImGui.Image(tex.Handle, new Vector2(size, size));
                     return;
                 }
             }

@@ -51,13 +51,13 @@ public sealed class Plugin : IDalamudPlugin
 
         var cmdInfo = new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open Swapperino. Subcommands: /swap gear, /swap emote, /swap history, /swap redraw",
+            HelpMessage = "Open Swapperino. Subcommands: /swap gear, /swap emote, /swap history, /swap settings, /swap redraw",
         };
         commandManager.AddHandler(PrimaryCommand, cmdInfo);
         commandManager.AddHandler(AliasCommand, cmdInfo);
 
         pluginInterface.UiBuilder.Draw += DrawUI;
-        pluginInterface.UiBuilder.OpenConfigUi += OpenMainUi;
+        pluginInterface.UiBuilder.OpenConfigUi += OpenSettingsUi;
         pluginInterface.UiBuilder.OpenMainUi += OpenMainUi;
     }
 
@@ -81,6 +81,10 @@ public sealed class Plugin : IDalamudPlugin
             case "undo":
                 mainWindow.OpenTab(MainWindow.ActiveTab.History);
                 break;
+            case "settings":
+            case "config":
+                mainWindow.OpenTab(MainWindow.ActiveTab.Settings);
+                break;
             case "redraw":
                 penumbra.RedrawSelf();
                 break;
@@ -94,10 +98,12 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenMainUi() => mainWindow.IsOpen = true;
 
+    private void OpenSettingsUi() => mainWindow.OpenTab(MainWindow.ActiveTab.Settings);
+
     public void Dispose()
     {
         pluginInterface.UiBuilder.Draw -= DrawUI;
-        pluginInterface.UiBuilder.OpenConfigUi -= OpenMainUi;
+        pluginInterface.UiBuilder.OpenConfigUi -= OpenSettingsUi;
         pluginInterface.UiBuilder.OpenMainUi -= OpenMainUi;
 
         commandManager.RemoveHandler(PrimaryCommand);

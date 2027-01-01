@@ -247,6 +247,142 @@ public sealed class SwapOperationResult
     public List<string> Warnings { get; } = [];
 }
 
+public enum UsedItemHighlightMode
+{
+    Red = 0,
+    GreyOut = 1,
+    Off = 2,
+}
+
+public readonly record struct GearModelKey(EquipSlotKind Slot, ushort PrimaryId, ushort SecondaryId);
+
+public readonly record struct GearVariantKey(EquipSlotKind Slot, ushort PrimaryId, ushort SecondaryId, byte Variant);
+
+public sealed class ModUsageIndex
+{
+    public static readonly ModUsageIndex Empty = new([], [], []);
+
+    private readonly Dictionary<GearModelKey, List<(string Dir, string Name)>> anyVariantGear;
+    private readonly Dictionary<GearVariantKey, List<(string Dir, string Name)>> exactVariantGear;
+    private readonly Dictionary<uint, List<(string Dir, string Name)>> emotes;
+
+    private ModUsageIndex(
+        Dictionary<GearModelKey, List<(string Dir, string Name)>> anyVariantGear,
+        Dictionary<GearVariantKey, List<(string Dir, string Name)>> exactVariantGear,
+        Dictionary<uint, List<(string Dir, string Name)>> emotes)
+    {
+        this.anyVariantGear = anyVariantGear;
+        this.exactVariantGear = exactVariantGear;
+        this.emotes = emotes;
+    }
+
+    public static EquipSlotKind CanonicalSlot(EquipSlotKind slot) =>
+        slot == EquipSlotKind.OffHand ? EquipSlotKind.MainHand : slot;
+
+    public bool HasOtherModUsing(GameItemEntry item, string excludeModDir)
+    {
+        var slot = CanonicalSlot(item.Slot);
+        if (anyVariantGear.TryGetValue(new GearModelKey(slot, item.PrimaryId, item.SecondaryId), out var anyList)
+            && ContainsOther(anyList, excludeModDir))
+            return true;
+
+        if (exactVariantGear.TryGetValue(new GearVariantKey(slot, item.PrimaryId, item.SecondaryId, item.Variant), out var exactList)
+            && ContainsOther(exactList, excludeModDir))
+            return true;
+
+        return false;
+    }
+
+    public List<string> GetOtherModsUsing(GameItemEntry item, string excludeModDir)
+    {
+        var slot = CanonicalSlot(item.Slot);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new List<string>();
+
+        if (anyVariantGear.TryGetValue(new GearModelKey(slot, item.PrimaryId, item.SecondaryId), out var anyList))
+            CollectOtherNames(anyList, excludeModDir, seen, names);
+
+        if (exactVariantGear.TryGetValue(new GearVariantKey(slot, item.PrimaryId, item.SecondaryId, item.Variant), out var exactList))
+            CollectOtherNames(exactList, excludeModDir, seen, names);
+
+        return names;
+    }
+
+    public bool HasOtherModUsing(GameEmoteEntry emote, string excludeModDir) =>
+        emotes.TryGetValue(emote.RowId, out var list) && ContainsOther(list, excludeModDir);
+
+    public List<string> GetOtherModsUsing(GameEmoteEntry emote, string excludeModDir)
+    {
+        var names = new List<string>();
+        if (emotes.TryGetValue(emote.RowId, out var list))
+            CollectOtherNames(list, excludeModDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase), names);
+        return names;
+    }
+
+    private static bool ContainsOther(List<(string Dir, string Name)> list, string excludeModDir)
+    {
+        foreach (var (dir, _) in list)
+        {
+            if (!dir.Equals(excludeModDir, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static void CollectOtherNames(
+        List<(string Dir, string Name)> list,
+        string excludeModDir,
+        HashSet<string> seenDirs,
+        List<string> outNames)
+    {
+        foreach (var (dir, name) in list)
+        {
+            if (!dir.Equals(excludeModDir, StringComparison.OrdinalIgnoreCase) && seenDirs.Add(dir))
+                outNames.Add(name);
+        }
+    }
+
+    public sealed class Builder
+    {
+        private readonly Dictionary<GearModelKey, List<(string Dir, string Name)>> anyVariantGear = [];
+        private readonly Dictionary<GearVariantKey, List<(string Dir, string Name)>> exactVariantGear = [];
+        private readonly Dictionary<uint, List<(string Dir, string Name)>> emotes = [];
+
+        public void AddModUsage(
+            string modDir,
+            string modDisplayName,
+            HashSet<GearModelKey> anyGear,
+            HashSet<GearVariantKey> exactGear,
+            HashSet<uint> emoteIds)
+        {
+            var entry = (modDir, modDisplayName);
+
+            foreach (var key in anyGear)
+            {
+                if (!anyVariantGear.TryGetValue(key, out var list))
+                    anyVariantGear[key] = list = [];
+                list.Add(entry);
+            }
+
+            foreach (var key in exactGear)
+            {
+                if (!exactVariantGear.TryGetValue(key, out var list))
+                    exactVariantGear[key] = list = [];
+                list.Add(entry);
+            }
+
+            foreach (var id in emoteIds)
+            {
+                if (!emotes.TryGetValue(id, out var list))
+                    emotes[id] = list = [];
+                list.Add(entry);
+            }
+        }
+
+        public ModUsageIndex Build() => new(anyVariantGear, exactVariantGear, emotes);
+    }
+}
+
 public sealed class SwapHistoryEntry
 {
     public DateTime Timestamp { get; set; } = DateTime.Now;
