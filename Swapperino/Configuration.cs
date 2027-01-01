@@ -24,6 +24,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Allow picking gear from a different equipment slot.</summary>
     public bool AllowCrossSlotSwaps { get; set; } = false;
 
+    /// <summary>How items/emotes already modified by other Penumbra mods are shown in pickers.</summary>
+    public UsedItemHighlightMode UsedItemHighlight { get; set; } = UsedItemHighlightMode.Red;
+
     /// <summary>Recent swap operations for quick reference and in-place undo.</summary>
     public List<SwapHistoryEntry> History { get; set; } = [];
 

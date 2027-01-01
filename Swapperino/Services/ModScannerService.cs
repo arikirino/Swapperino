@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Dalamud.Plugin.Services;
@@ -40,57 +41,284 @@ public sealed partial class ModScannerService
         this.log = log;
     }
 
+    private static readonly JsonDocumentOptions LenientJsonOptions = new()
+    {
+        AllowTrailingCommas = true,
+        CommentHandling = JsonCommentHandling.Skip,
+    };
+
     /// <summary>
-    /// Fast lightweight check of a mod's JSON metadata to determine whether it touches gear
-    /// and/or emote/animation files without opening any binary .pap/.mdl files.
+    /// Fast lightweight scan of a mod's JSON metadata to classify whether it touches gear/anims
+    /// and record all gear models and emotes it modifies into a shared usage index.
+    /// Does not open any binary .pap/.mdl files.
     /// </summary>
-    public static (bool HasGear, bool HasAnims) QuickClassifyMod(string modFullPath)
+    public (bool HasGear, bool HasAnims) IndexMod(ModSummary mod, ModUsageIndex.Builder builder)
     {
         var hasGear = false;
         var hasAnims = false;
 
-        if (!Directory.Exists(modFullPath))
+        if (!Directory.Exists(mod.FullPath))
             return (false, false);
+
+        var anyGear = new HashSet<GearModelKey>();
+        var exactGear = new HashSet<GearVariantKey>();
+        var emoteIds = new HashSet<uint>();
+
+        void InspectContainer(JsonElement container)
+        {
+            if (container.ValueKind != JsonValueKind.Object)
+                return;
+
+            if (container.TryGetProperty("Files", out var filesEl) && filesEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in filesEl.EnumerateObject())
+                    IndexGamePath(prop.Name, ref hasGear, ref hasAnims, anyGear, exactGear, emoteIds);
+            }
+
+            if (container.TryGetProperty("FileSwaps", out var swapsEl) && swapsEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in swapsEl.EnumerateObject())
+                    IndexGamePath(prop.Name, ref hasGear, ref hasAnims, anyGear, exactGear, emoteIds);
+            }
+
+            if (container.TryGetProperty("Manipulations", out var manipsEl) && manipsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var mEl in manipsEl.EnumerateArray())
+                    IndexManipulation(mEl, ref hasGear, anyGear, exactGear);
+            }
+        }
+
+        void InspectGroupObject(JsonElement groupEl)
+        {
+            if (groupEl.ValueKind != JsonValueKind.Object)
+                return;
+
+            if (groupEl.TryGetProperty("Options", out var optionsEl) && optionsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var optEl in optionsEl.EnumerateArray())
+                    InspectContainer(optEl);
+            }
+
+            if (groupEl.TryGetProperty("Containers", out var contsEl) && contsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var contEl in contsEl.EnumerateArray())
+                    InspectContainer(contEl);
+            }
+        }
 
         try
         {
-            void InspectJsonFile(string path)
+            var fileVersion = 3;
+            var metaPath = Path.Combine(mod.FullPath, "meta.json");
+            if (File.Exists(metaPath))
             {
-                if (!File.Exists(path) || (hasGear && hasAnims))
-                    return;
+                using var metaDoc = JsonDocument.Parse(File.ReadAllBytes(metaPath), LenientJsonOptions);
+                var root = metaDoc.RootElement;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    if (root.TryGetProperty("FileVersion", out var fvEl) && fvEl.TryGetInt32(out var fv))
+                        fileVersion = fv;
 
-                var text = File.ReadAllText(path);
-                if (!hasAnims && (text.Contains(".pap\"", StringComparison.OrdinalIgnoreCase)
-                                  || text.Contains("chara/action/", StringComparison.OrdinalIgnoreCase)))
-                    hasAnims = true;
+                    if (fileVersion >= 4)
+                    {
+                        if (root.TryGetProperty("DefaultData", out var defDataEl))
+                            InspectContainer(defDataEl);
+                        else if (root.TryGetProperty("Default", out var defEl))
+                            InspectContainer(defEl);
 
-                if (!hasGear && (text.Contains("chara/equipment/", StringComparison.OrdinalIgnoreCase)
-                                 || text.Contains("chara/accessory/", StringComparison.OrdinalIgnoreCase)
-                                 || text.Contains("chara/weapon/", StringComparison.OrdinalIgnoreCase)
-                                 || text.Contains("\"Imc\"", StringComparison.OrdinalIgnoreCase)
-                                 || text.Contains("\"Eqdp\"", StringComparison.OrdinalIgnoreCase)
-                                 || text.Contains("\"Eqp\"", StringComparison.OrdinalIgnoreCase)))
-                    hasGear = true;
+                        if (root.TryGetProperty("Groups", out var groupsEl) && groupsEl.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var gEl in groupsEl.EnumerateArray())
+                                InspectGroupObject(gEl);
+                        }
+                    }
+                }
             }
 
-            InspectJsonFile(Path.Combine(modFullPath, "meta.json"));
-            if (!hasGear || !hasAnims)
-                InspectJsonFile(Path.Combine(modFullPath, "default_mod.json"));
-            if (!hasGear || !hasAnims)
+            if (fileVersion < 4)
             {
-                foreach (var groupFile in Directory.EnumerateFiles(modFullPath, "group_*.json"))
+                var defPath = Path.Combine(mod.FullPath, "default_mod.json");
+                if (File.Exists(defPath))
                 {
-                    InspectJsonFile(groupFile);
-                    if (hasGear && hasAnims) break;
+                    try
+                    {
+                        using var defDoc = JsonDocument.Parse(File.ReadAllBytes(defPath), LenientJsonOptions);
+                        InspectContainer(defDoc.RootElement);
+                    }
+                    catch
+                    {
+                        // Ignore unreadable default_mod.json
+                    }
+                }
+
+                foreach (var groupFile in Directory.EnumerateFiles(mod.FullPath, "group_*.json"))
+                {
+                    try
+                    {
+                        using var groupDoc = JsonDocument.Parse(File.ReadAllBytes(groupFile), LenientJsonOptions);
+                        InspectGroupObject(groupDoc.RootElement);
+                    }
+                    catch
+                    {
+                        // Ignore unreadable group file
+                    }
                 }
             }
         }
         catch
         {
-            // Ignore unreadable mod folders during quick classification
+            // Ignore unreadable mod folders during background indexing
         }
 
+        if (anyGear.Count > 0 || exactGear.Count > 0 || emoteIds.Count > 0)
+            builder.AddModUsage(mod.DirectoryName, mod.DisplayName, anyGear, exactGear, emoteIds);
+
         return (hasGear, hasAnims);
+    }
+
+    private void IndexGamePath(
+        string rawPath,
+        ref bool hasGear,
+        ref bool hasAnims,
+        HashSet<GearModelKey> anyGear,
+        HashSet<GearVariantKey> exactGear,
+        HashSet<uint> emoteIds)
+    {
+        var gamePath = rawPath.Replace('\\', '/');
+
+        if (gamePath.StartsWith("chara/equipment/", StringComparison.OrdinalIgnoreCase))
+        {
+            hasGear = true;
+            var eqMatch = EquipPrefixRegex().Match(gamePath);
+            if (eqMatch.Success && ushort.TryParse(eqMatch.Groups[1].Value, out var eqId))
+            {
+                var slot = ExtractSlot(gamePath);
+                if (slot != EquipSlotKind.Unknown)
+                    RecordGearUsage(slot, eqId, 0, gamePath, anyGear, exactGear);
+            }
+            return;
+        }
+
+        if (gamePath.StartsWith("chara/accessory/", StringComparison.OrdinalIgnoreCase))
+        {
+            hasGear = true;
+            var accMatch = AccPrefixRegex().Match(gamePath);
+            if (accMatch.Success && ushort.TryParse(accMatch.Groups[1].Value, out var accId))
+            {
+                var slot = ExtractSlot(gamePath);
+                if (slot != EquipSlotKind.Unknown)
+                    RecordGearUsage(slot, accId, 0, gamePath, anyGear, exactGear);
+            }
+            return;
+        }
+
+        if (gamePath.StartsWith("chara/weapon/", StringComparison.OrdinalIgnoreCase))
+        {
+            hasGear = true;
+            var wepMatch = WeaponPrefixRegex().Match(gamePath);
+            if (wepMatch.Success
+                && ushort.TryParse(wepMatch.Groups[1].Value, out var wId)
+                && ushort.TryParse(wepMatch.Groups[2].Value, out var bId))
+            {
+                RecordGearUsage(EquipSlotKind.MainHand, wId, bId, gamePath, anyGear, exactGear);
+            }
+            return;
+        }
+
+        if (gamePath.EndsWith(".pap", StringComparison.OrdinalIgnoreCase))
+        {
+            hasAnims = true;
+            var papMatch = HumanPapRegex().Match(gamePath);
+            if (papMatch.Success)
+            {
+                var relAnim = papMatch.Groups[2].Value;
+                var timelineKey = NormalizeTimelineKeyFromPap(relAnim);
+                var leaf = GameDataService.ExtractLeafName(relAnim);
+                var emote = gameData.FindEmoteByTimelineOrLeaf(timelineKey)
+                    ?? gameData.FindEmoteByTimelineOrLeaf(leaf);
+                if (emote != null)
+                    emoteIds.Add(emote.RowId);
+            }
+            return;
+        }
+
+        if (gamePath.StartsWith("chara/action/", StringComparison.OrdinalIgnoreCase))
+        {
+            hasAnims = true;
+            var tmbMatch = ActionTmbRegex().Match(gamePath);
+            if (tmbMatch.Success)
+            {
+                var emote = gameData.FindEmoteByTimelineOrLeaf(tmbMatch.Groups[1].Value);
+                if (emote != null)
+                    emoteIds.Add(emote.RowId);
+            }
+        }
+    }
+
+    private static void RecordGearUsage(
+        EquipSlotKind slot,
+        ushort primaryId,
+        ushort secondaryId,
+        string gamePath,
+        HashSet<GearModelKey> anyGear,
+        HashSet<GearVariantKey> exactGear)
+    {
+        var canonical = ModUsageIndex.CanonicalSlot(slot);
+        var (hasVar, variant) = ExtractVariant(gamePath);
+        if (hasVar)
+            exactGear.Add(new GearVariantKey(canonical, primaryId, secondaryId, variant));
+        else
+            anyGear.Add(new GearModelKey(canonical, primaryId, secondaryId));
+    }
+
+    private static void IndexManipulation(
+        JsonElement mEl,
+        ref bool hasGear,
+        HashSet<GearModelKey> anyGear,
+        HashSet<GearVariantKey> exactGear)
+    {
+        if (mEl.ValueKind != JsonValueKind.Object)
+            return;
+
+        if (!mEl.TryGetProperty("Type", out var typeEl) || typeEl.ValueKind != JsonValueKind.String)
+            return;
+
+        var type = typeEl.GetString();
+        if (string.IsNullOrEmpty(type))
+            return;
+
+        var manip = mEl.TryGetProperty("Manipulation", out var innerEl) && innerEl.ValueKind == JsonValueKind.Object
+            ? innerEl
+            : mEl;
+
+        if (type.Equals("Imc", StringComparison.OrdinalIgnoreCase))
+        {
+            hasGear = true;
+            var objType = manip.TryGetProperty("ObjectType", out var ot) && ot.ValueKind == JsonValueKind.String ? ot.GetString() ?? string.Empty : string.Empty;
+            var primary = manip.TryGetProperty("PrimaryId", out var p) && p.TryGetInt32(out var pv) ? (ushort)pv : (ushort)0;
+            var secondary = manip.TryGetProperty("SecondaryId", out var s) && s.TryGetInt32(out var sv) ? (ushort)sv : (ushort)0;
+            var variant = manip.TryGetProperty("Variant", out var v) && v.TryGetInt32(out var vv) ? (byte)vv : (byte)1;
+            var slotStr = manip.TryGetProperty("EquipSlot", out var sl) && sl.ValueKind == JsonValueKind.String ? sl.GetString() ?? string.Empty : string.Empty;
+            var slot = EquipSlotHelpers.FromPenumbraSlot(slotStr);
+
+            if (objType.Equals("Weapon", StringComparison.OrdinalIgnoreCase) && primary > 0)
+                exactGear.Add(new GearVariantKey(EquipSlotKind.MainHand, primary, secondary, variant));
+            else if (primary > 0 && slot != EquipSlotKind.Unknown)
+                exactGear.Add(new GearVariantKey(ModUsageIndex.CanonicalSlot(slot), primary, 0, variant));
+        }
+        else if (type.Equals("Eqp", StringComparison.OrdinalIgnoreCase)
+                 || type.Equals("Eqdp", StringComparison.OrdinalIgnoreCase)
+                 || type.Equals("Est", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!type.Equals("Est", StringComparison.OrdinalIgnoreCase))
+                hasGear = true;
+
+            var setId = manip.TryGetProperty("SetId", out var idEl) && idEl.TryGetInt32(out var idv) ? (ushort)idv : (ushort)0;
+            var slotStr = manip.TryGetProperty("Slot", out var sl) && sl.ValueKind == JsonValueKind.String ? sl.GetString() ?? string.Empty : string.Empty;
+            var slot = EquipSlotHelpers.FromPenumbraSlot(slotStr);
+            if (setId > 0 && slot != EquipSlotKind.Unknown)
+                anyGear.Add(new GearModelKey(ModUsageIndex.CanonicalSlot(slot), setId, 0));
+        }
     }
 
     public ModScanResult ScanMod(ModSummary mod)

@@ -15,6 +15,6 @@
     "animation",
     "utility"
   ],
-  "Changelog": "v0.2.2\n- Fixed a crash when a pose or emote icon has no HiRes texture.\n- Automatically separates emote/animation mods into the Emotes & Anims tab and keeps non-emote mods on Gear & Items.",
+  "Changelog": "v0.3.0\n- Highlights items and emotes already changed by other Penumbra mods in the swap picker, with a hover list of which mods use them.\n- Added a Settings tab to switch between highlighting used items in red, greying them out, or turning it off.",
   "IconUrl": "https://raw.githubusercontent.com/arikirino/Swapperino/main/assets/icon.png"
 }
